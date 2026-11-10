@@ -3,6 +3,7 @@ import { createElement, useEffect, useRef, useState } from 'react'
 import type { AppState } from './useAppState'
 import { useMobileWorkspaceLifecycleModel } from './useAppWorkspaceLifecycle'
 import { useMicroHeaderStatus } from './useMicroHeaderStatus'
+import { useBackNavigation } from './useBackNavigation'
 import type { LeftDrawerProps } from './LeftDrawer'
 import {
   APP_AUTHOR,
@@ -14,9 +15,10 @@ import {
   ISSUES_URL,
   MENU_LOGO_SRC,
   RELEASES_URL,
+  WEBDAV_ENTRY_ENABLED,
 } from './appMeta'
 import { compactPathTail, useMobileAppShellControllerModel } from './useAppShellController'
-import { restoreCustomSettingsStorage, setSelectedSkinId } from './customSettingsStorage'
+import { clearSkinAssetsCache, restoreCustomSettingsStorage, setSelectedSkinId } from './customSettingsStorage'
 import { getCgsStatusKey, getCgsStatusPercent, loadCgsMcpLlmConfig, loadCgsMcpPreferenceState } from '../acquire-workspace/acquireCore'
 import { AcquireDrawerSettings } from '../acquire-workspace/AcquireWorkspace'
 import { useMobileAcquireModel } from '../acquire-workspace/useMobileAcquireModel'
@@ -25,12 +27,14 @@ import type { ReaderWorkspaceProps } from '../reader-workspace/ReaderWorkspace'
 import { READER_PAGE_FLIP_DURATION_BOUNDS, readerIntervalTimeBoundsForMode } from '../reader-workspace/readerCore'
 import { useMobileReaderRuntimeModel } from '../reader-workspace/useReaderRuntime'
 import { useMobileShelfModel } from '../library-workspace/useMobileShelfModel'
+import { WebdavDrawerSettings, useWebdavController } from '../webdav-workspace/WebdavWorkspace'
 import {
   cleanupExpiredOfflineReadCache,
   DEFAULT_OFFLINE_READ_CLEANUP_CONFIG,
   loadOfflineReadCleanupConfig,
   saveOfflineReadCleanupConfig,
 } from '../mobileStore'
+import { onDrain } from '../offline-cache/cacheQueue'
 
 export type ToastTone = 'ok' | 'warn' | 'error'
 type Toast = { tone: ToastTone; text: string } | null
@@ -39,6 +43,123 @@ const OFFLINE_READ_CLEANUP_SWEEP_MS = 5 * 60 * 1000
 
 function clamp(value: number, min: number, max: number): number {
   return Math.min(Math.max(value, min), max)
+}
+
+/** Host of the configured WebDAV endpoint, for the 接收 status rail. */
+function webdavHeaderLabel(endpoint: string): string {
+  const trimmed = endpoint.trim()
+  if (!trimmed) return ''
+  // Show the host only; the full URL does not fit the rail and the host is what identifies
+  // which server the app is talking to.
+  return trimmed.replace(/^https?:\/\//i, '').replace(/\/.*$/, '')
+}
+
+function formatCacheBytes(bytes: number): string {
+  if (bytes >= 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GB`
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(0)} MB`
+  if (bytes >= 1024) return `${(bytes / 1024).toFixed(0)} KB`
+  return `${bytes} B`
+}
+
+/** 返回手势只处理「当前 view 之上」的浮层；导航层级由调用方继续判断。 */
+export type BackOverlayState = {
+  customSettingsOpen: boolean
+  locksOpen: boolean
+  drawerOpen: boolean
+  toolMenuOpen: boolean
+  toolPanelOpen: boolean
+  opsOpen: boolean
+  multiCheckOpen: boolean
+  doujinTagOpen: boolean
+  subscribeSheetOpen: boolean
+  cgsSubmitStatusOpen: boolean
+  chapterPanelOpen: boolean
+  cgsSearchInfoOpen: boolean
+  rvAgentHistoryOpen: boolean
+  rvAgentPreferenceOpen: boolean
+  rvAgentModelHelpOpen: boolean
+  rvAgentRepairOpen: boolean
+  rvAgentExpandedToolOpen: boolean
+  readerPageJumpOpen: boolean
+  readerSettingsOpen: boolean
+  rootSecretHelpOpen: boolean
+  /** 当前 view 是否属于非默认 tab（返回优先回书架）。 */
+  nonDefaultView: boolean
+}
+
+type BackOverlayActions = {
+  closeCustomSettings: () => void
+  closeLocks: () => void
+  closeDrawer: () => void
+  closeToolMenu: () => void
+  closeToolPanel: () => void
+  closeOps: () => void
+  exitMultiCheck: () => void
+  closeDoujinTag: () => void
+  closeSubscribeSheet: () => void
+  closeCgsSubmitStatus: () => void
+  closeChapterPanel: () => void
+  closeCgsSearchInfo: () => void
+  closeRvAgentHistory: () => void
+  closeRvAgentPreference: () => void
+  closeRvAgentModelHelp: () => void
+  closeRvAgentRepair: () => void
+  closeRvAgentExpandedTool: () => void
+  closeReaderPageJump: () => void
+  closeReaderSettings: () => void
+  closeRootSecretHelp: () => void
+  goLibrary: () => void
+  backReaderToReturnView: () => void
+  backDetailToShelf: () => void
+}
+
+/** 从最上层到最底层逐层关闭；一次返回只关一层，避免肌肉记忆连滑把整页关穿。 */
+function handleAppBack(
+  state: BackOverlayState,
+  actions: BackOverlayActions,
+  view: string,
+  selectedBook: unknown,
+): boolean {
+  const layers: Array<[boolean, () => void]> = [
+    [state.customSettingsOpen, actions.closeCustomSettings],
+    [state.locksOpen, actions.closeLocks],
+    [state.drawerOpen, actions.closeDrawer],
+    [state.rootSecretHelpOpen, actions.closeRootSecretHelp],
+    [state.readerPageJumpOpen, actions.closeReaderPageJump],
+    [state.readerSettingsOpen, actions.closeReaderSettings],
+    [state.rvAgentExpandedToolOpen, actions.closeRvAgentExpandedTool],
+    [state.rvAgentRepairOpen, actions.closeRvAgentRepair],
+    [state.rvAgentModelHelpOpen, actions.closeRvAgentModelHelp],
+    [state.rvAgentPreferenceOpen, actions.closeRvAgentPreference],
+    [state.rvAgentHistoryOpen, actions.closeRvAgentHistory],
+    [state.cgsSearchInfoOpen, actions.closeCgsSearchInfo],
+    [state.chapterPanelOpen, actions.closeChapterPanel],
+    [state.cgsSubmitStatusOpen, actions.closeCgsSubmitStatus],
+    [state.subscribeSheetOpen, actions.closeSubscribeSheet],
+    [state.doujinTagOpen, actions.closeDoujinTag],
+    [state.multiCheckOpen, actions.exitMultiCheck],
+    [state.opsOpen, actions.closeOps],
+    [state.toolPanelOpen, actions.closeToolPanel],
+    [state.toolMenuOpen, actions.closeToolMenu],
+  ]
+  for (const [open, close] of layers) {
+    if (!open) continue
+    close()
+    return true
+  }
+  if (view === 'reader') {
+    actions.backReaderToReturnView()
+    return true
+  }
+  if (selectedBook) {
+    actions.backDetailToShelf()
+    return true
+  }
+  if (state.nonDefaultView) {
+    actions.goLibrary()
+    return true
+  }
+  return false
 }
 
 function useToastController() {
@@ -92,33 +213,36 @@ function useToastController() {
   }
 }
 
-export function useMobileAppModel(appState: AppState, options?: { onRootSecretSaved?: () => void }) {
+export function useMobileAppModel(appState: AppState, options?: { onRootSecretSaved?: () => void; locksModalOpen?: boolean; closeLocksModal?: () => void }) {
   const [offlineDelAfterHourDraft, setOfflineDelAfterHourDraft] = useState(() => String(loadOfflineReadCleanupConfig().delAfterHours))
   const offlineReadCleanupRunningRef = useRef(false)
   const readerImageSavingRef = useRef(false)
   const {
-    activeItem, appVersion, authorAvatarSrc,
+    activeItem, activeToolPanel, appVersion, authorAvatarSrc,
     backendDraft, backendInputRef, backendUrl, backendUrlHistory, busy, cached, cacheSummaryHint, cacheSummaryText,
     cgsConnection, cgsGatePhase, cgsHeadGateFlight,
-    cgsModeSwap, cgsStatusDotRef, cgsStatusHeadRef,
-    cgsWorkspaceMode, comicConfig, comicPathDraft, connection, deleteHardMode,
-    drawerOpen,
+    cgsModeSwap, cgsSearchBookInfo, cgsStatusDotRef, cgsStatusHeadRef, cgsSubmitStatusInfoOpen,
+    cgsWorkspaceMode, chapterPanelBookKey, comicConfig, comicPathDraft, connection, customSettingsModalOpen, deleteHardMode,
+    doujinTagPanel, drawerOpen,
     filesystemBusy, filesystemExpandedKeys, filesystemTree,
-    pageIndex, pathBusy, pathSegments,
+    multiCheckMode, openOpsId, pageIndex, pathBusy, pathSegments,
     readerAutoScrolling, readerChromeVisible, readerFit, readerFloatingControlPosition,
     readerMaxScrollTop, readerMode, readerPageFlip,
     readerPageJumpOpen, readerPages, readerReturnView,
     readerScrollRenderNonce, readerScrollTop, readerSettings, readerSettingsOpen,
-    rootSecretAuthorized, rootSecretConfigured, rootSecretDraft, rootSecretHelpOpen, scrollReaderRef, selectedBook,
+    rootSecretAuthorized, rootSecretConfigured, rootSecretDraft, rootSecretHelpOpen, rvAgentExpandedToolId, rvAgentHistoryOpen, rvAgentModelHelpOpen, rvAgentPreferenceOpen, rvAgentRepair, scrollReaderRef, selectedBook,
+    subscribeSheetOpen, toolMenuOpen,
     setAuthorAvatarSrc,
     setBackendDraft, setBackendUrl, setBackendUrlHistory,
-    setCgsMcpLlmConfig, setCgsMcpLlmDraft,
-    setDeleteHardMode, setDrawerOpen,
-    setRvAgentHistoryOpen, setRvAgentModelHelpOpen, setRvAgentPreferenceOpen, setRvAgentPreferenceState, setRvAgentPromptHistory,
+    setCgsMcpLlmConfig, setCgsMcpLlmDraft, setCgsSearchBookInfo, setCgsSubmitStatusInfoOpen,
+    setChapterPanelBookKey, setCustomSettingsModalOpen, setDeleteHardMode, setDrawerOpen,
+    setDoujinTagPanel, setMultiCheckMode, setMultiCheckedIds, setOpenOpsId,
+    setRvAgentExpandedToolId, setRvAgentHistoryOpen, setRvAgentModelHelpOpen, setRvAgentPreferenceOpen, setRvAgentPreferenceState, setRvAgentPromptHistory, setRvAgentRepair,
     setReaderFit,
     setReaderPageJumpOpen,
     setReaderSettingsOpen, setRootSecretConfigured, setRootSecretDraft,
-    setRootSecretHelpOpen, setSelectedBook, setSelectedShelfSource,
+    setRootSecretHelpOpen, setSelectedBook, setSelectedShelfSource, setSubscribeSheetOpen,
+    setSubscriptionError, setToolMenuOpen, setActiveToolPanel,
     setView, shelf, sort, statusInfo, storageBusy, view,
   } = appState
   const {
@@ -135,12 +259,14 @@ export function useMobileAppModel(appState: AppState, options?: { onRootSecretSa
     authorizeStoredRootSecret,
     changeFilesystemExpandedKeys,
     clearCache,
+    clearCacheQueue,
     cleanupInvalidCache,
     clearBackendDraft,
     discoverBackend,
     handleBooksPathChange,
     loadFilesystemNode,
     moveBackendCaretToEnd,
+    refreshAfterCacheDrain,
     refreshCache,
     refreshFilesystem,
     refreshLibrary,
@@ -148,6 +274,24 @@ export function useMobileAppModel(appState: AppState, options?: { onRootSecretSa
     saveComicPath,
     saveRootSecret,
   } = appShellController
+
+  // One listener for the whole app lifetime: a drained cache batch refreshes the offline
+  // shelf/summary once and reports one summary toast, instead of one refresh + toast per
+  // chapter. Registered here rather than in the queue so the queue stays UI-free.
+  useEffect(() => onDrain((result) => {
+    void refreshAfterCacheDrain()
+    if (!result.done && !result.failed) return
+    if (result.failed) {
+      // Count plus the first reason: "失败 1 章" alone cannot distinguish a broken book from a
+      // full disk, and per-chapter toasts would spam a long batch.
+      const first = result.errors[0]
+      show('warn', first
+        ? `缓存完成 ${result.done} 章，失败 ${result.failed} 章 · ${first}`
+        : `缓存完成 ${result.done} 章，失败 ${result.failed} 章`)
+      return
+    }
+    show('ok', `缓存完成 ${result.done} 章`)
+  }), [])
 
   async function runOfflineReadCleanup() {
     if (offlineReadCleanupRunningRef.current) return
@@ -194,6 +338,23 @@ export function useMobileAppModel(appState: AppState, options?: { onRootSecretSa
     show,
     stopReaderAutoScroll: readerRuntime.stopReaderAutoScroll,
   })
+
+  // WebDAV state lives here rather than inside the workspace so the drawer settings card and
+  // the browse view share one instance: connecting from the drawer fills the grid directly.
+  const webdavController = useWebdavController({
+    onReceived: async () => {
+      await refreshCache()
+    },
+    show,
+    // WebDAV download cards and the cached-state banner both lead here. The shelf tab
+    // helper also resets selection and switches the shelf source to `downloads`, which a
+    // raw `setView('downloads')` would skip and leave the user looking at the online shelf.
+    onOpenOfflineShelf: () => {
+      setDrawerOpen(false)
+      shelfModel.openDrawerTab('downloads')
+    },
+  })
+
   const {
     cachedComplete,
     cachedPages,
@@ -395,6 +556,9 @@ export function useMobileAppModel(appState: AppState, options?: { onRootSecretSa
     cgsStatusDotRef,
     cgsStatusHeadRef,
     switchCgsWorkspaceMode,
+    webdavConfigured: Boolean(webdavController.prefs.endpoint.trim()),
+    webdavLabel: webdavHeaderLabel(webdavController.prefs.endpoint),
+    webdavUsageLabel: webdavController.usedBytes ? formatCacheBytes(webdavController.usedBytes) : '—',
   })
 
   const settingsClickCountRef = useRef(0)
@@ -428,12 +592,21 @@ export function useMobileAppModel(appState: AppState, options?: { onRootSecretSa
     show('ok', '皮肤已切换')
   }
 
-  function handleRestoreSettings() {
+  async function handleRestoreSettings() {
     if (!confirm('除已下载的离线缓存书籍以外，其他习惯、输入历史、皮肤资源将进行初始化，是否继续？')) {
       return
     }
     
     restoreCustomSettingsStorage()
+    // Skin bytes live in IndexedDB, so the delete must finish before the reload below
+    // tears the page down; otherwise the reset silently keeps the cached images.
+    const skinCleared = await clearSkinAssetsCache()
+    if (!skinCleared) {
+      // The offline skin copy could not be deleted. Reloading anyway would report success
+      // while the images survive, so stop and let the user retry.
+      show('error', '皮肤资源缓存清理失败，请重试')
+      return
+    }
     
     setBackendUrl(DEFAULT_BACKEND)
     setBackendDraft(DEFAULT_BACKEND)
@@ -459,15 +632,11 @@ export function useMobileAppModel(appState: AppState, options?: { onRootSecretSa
     window.location.reload()
   }
 
-  function guardedOpenDrawerTab(next: Parameters<typeof openDrawerTab>[0]) {
-    openDrawerTab(next)
-  }
-
   const leftDrawerProps: LeftDrawerProps = {
     open: drawerOpen,
     activeView: view,
     onClose: () => { setDrawerOpen(false) },
-    onOpenTab: guardedOpenDrawerTab,
+    onOpenTab: openDrawerTab,
     libraryView: {
       appAuthor: APP_AUTHOR,
       appVersion,
@@ -497,6 +666,7 @@ export function useMobileAppModel(appState: AppState, options?: { onRootSecretSa
     downloadsView: {
       cacheSummaryHint,
       cacheSummaryText,
+
       offlineDelAfterHourDraft,
       storageBusy,
     },
@@ -510,6 +680,7 @@ export function useMobileAppModel(appState: AppState, options?: { onRootSecretSa
     actions: {
       changeFilesystemExpandedKeys,
       clearCache,
+      clearCacheQueue,
       cleanupInvalidCache,
       clearBackendDraft,
       discoverBackend,
@@ -529,14 +700,70 @@ export function useMobileAppModel(appState: AppState, options?: { onRootSecretSa
       toggleRootSecretHelp: () => setRootSecretHelpOpen((open) => !open),
     },
     acquireSettings: view === 'acquire' ? createElement(AcquireDrawerSettings, acquireWorkspace.drawerSettingsProps) : null,
+    webdavSettings: view === 'webdav' ? createElement(WebdavDrawerSettings, { controller: webdavController }) : null,
+    webdavEntryEnabled: WEBDAV_ENTRY_ENABLED,
   }
+  const backState: BackOverlayState = {
+    customSettingsOpen: customSettingsModalOpen,
+    locksOpen: options?.locksModalOpen === true,
+    drawerOpen,
+    toolMenuOpen,
+    toolPanelOpen: Boolean(activeToolPanel),
+    opsOpen: Boolean(openOpsId),
+    multiCheckOpen: multiCheckMode,
+    doujinTagOpen: Boolean(doujinTagPanel),
+    subscribeSheetOpen,
+    cgsSubmitStatusOpen: cgsSubmitStatusInfoOpen,
+    chapterPanelOpen: Boolean(chapterPanelBookKey),
+    cgsSearchInfoOpen: Boolean(cgsSearchBookInfo),
+    rvAgentHistoryOpen,
+    rvAgentPreferenceOpen,
+    rvAgentModelHelpOpen,
+    rvAgentRepairOpen: Boolean(rvAgentRepair),
+    rvAgentExpandedToolOpen: Boolean(rvAgentExpandedToolId),
+    readerPageJumpOpen,
+    readerSettingsOpen,
+    rootSecretHelpOpen,
+    nonDefaultView: view !== 'library' && view !== 'reader',
+  }
+  const backActions: BackOverlayActions = {
+    closeCustomSettings: () => setCustomSettingsModalOpen(false),
+    closeLocks: () => options?.closeLocksModal?.(),
+    closeDrawer: () => setDrawerOpen(false),
+    closeToolMenu: () => setToolMenuOpen(false),
+    closeToolPanel: () => setActiveToolPanel(null),
+    closeOps: () => setOpenOpsId(''),
+    exitMultiCheck: () => { setMultiCheckMode(false); setMultiCheckedIds([]) },
+    closeDoujinTag: () => setDoujinTagPanel(null),
+    closeSubscribeSheet: () => { setSubscribeSheetOpen(false); setSubscriptionError('') },
+    closeCgsSubmitStatus: () => setCgsSubmitStatusInfoOpen(false),
+    closeChapterPanel: () => setChapterPanelBookKey(''),
+    closeCgsSearchInfo: () => setCgsSearchBookInfo(null),
+    closeRvAgentHistory: () => setRvAgentHistoryOpen(false),
+    closeRvAgentPreference: () => setRvAgentPreferenceOpen(false),
+    closeRvAgentModelHelp: () => setRvAgentModelHelpOpen(false),
+    closeRvAgentRepair: () => setRvAgentRepair(null),
+    closeRvAgentExpandedTool: () => setRvAgentExpandedToolId(null),
+    closeReaderPageJump: () => setReaderPageJumpOpen(false),
+    closeReaderSettings: () => setReaderSettingsOpen(false),
+    closeRootSecretHelp: () => setRootSecretHelpOpen(false),
+    goLibrary: () => setView('library'),
+    backReaderToReturnView: () => setView(readerReturnView === 'reader' ? 'library' : readerReturnView),
+    backDetailToShelf: () => setSelectedBook(null),
+  }
+
+  useBackNavigation({
+    active: Object.values(backState).some(Boolean) || view === 'reader' || Boolean(selectedBook),
+    handleBack: () => handleAppBack(backState, backActions, view, selectedBook),
+  })
+
   return {
     acquireWorkspace,
     customSettingsModalProps: {
-      open: appState.customSettingsModalOpen,
+      open: customSettingsModalOpen,
       selectedSkin: appState.selectedSkin,
       availableSkins: ['default'],
-      onClose: () => appState.setCustomSettingsModalOpen(false),
+      onClose: () => setCustomSettingsModalOpen(false),
       onSkinChange: handleSkinChange,
       onRestoreSettings: handleRestoreSettings,
     },
@@ -557,5 +784,18 @@ export function useMobileAppModel(appState: AppState, options?: { onRootSecretSa
     shelfWorkspace,
     toast,
     view,
+    webdavWorkspaceProps: {
+      onReceived: async () => {
+        await refreshCache()
+      },
+      show,
+      onOpenOfflineShelf: () => {
+        setDrawerOpen(false)
+        shelfModel.openDrawerTab('downloads')
+      },
+    },
+    // One controller instance feeds both the drawer settings card and the browse view, so
+    // connecting from the drawer populates the grid without a second round trip.
+    webdavController,
   }
 }

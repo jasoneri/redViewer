@@ -1,6 +1,7 @@
 import { ArrowDownWideNarrow, Filter, ListChecks, LoaderCircle, RefreshCw, Trash2 } from 'lucide-react'
 import type { CSSProperties, MouseEventHandler } from 'react'
 import { useEffect, useRef, useState } from 'react'
+import { EDGE_STRIP_TOP_KEY, useDraggableRail } from '../app-shell/useDraggableRail'
 import { CustomIcon } from '../icons/CustomIcon'
 
 export const edgeActions = ['filter', 'sort', 'refresh', 'delete-mode', 'doujin', 'multi-check'] as const
@@ -45,9 +46,24 @@ export function EdgeTools({
   const rootRef = useRef<HTMLDivElement | null>(null)
   const pendingOpenTimerRef = useRef<number | null>(null)
   const autoHideTimerRef = useRef<number | null>(null)
+  // RVUX005：与 micro-menu-strip 共用纵拖 + 位置记忆；位移施加在整个 .edge-tools 容器上，
+  // 展开菜单会跟着 strip 一起移动，不会与拖动后的把手错位。
+  const {
+    topOffset,
+    isDragging,
+    onPointerDown: onStripPointerDown,
+    consumeClickIfDragged,
+  } = useDraggableRail({
+    selector: '.edge-tools',
+    storageKey: EDGE_STRIP_TOP_KEY,
+    heightFallback: 293,
+  })
 
   const iconSize = 20.4
-  const rootStyle = { '--edge-visible-ratio': visiblePercent / 100 } as CSSProperties
+  const rootStyle = {
+    '--edge-visible-ratio': visiblePercent / 100,
+    '--edge-tools-y-offset': `${topOffset}px`,
+  } as CSSProperties
   const runAction: MouseEventHandler<HTMLButtonElement> = (event) => {
     const action = event.currentTarget.dataset.edgeAction
     if (!isEdgeAction(action)) return
@@ -103,7 +119,8 @@ export function EdgeTools({
   }, [open, onCloseMenu])
 
   const handleStripClick: MouseEventHandler<HTMLButtonElement> = () => {
-    if (open) return
+    // 拖动结束产生的 click 一律吞掉；只有静止单击才触发开菜单。
+    if (consumeClickIfDragged() || open) return
     clearPendingOpen()
     if (effectSrc && !open) {
       setShowEffect(true)
@@ -120,15 +137,16 @@ export function EdgeTools({
   }
 
   return (
-    <div ref={rootRef} className={`edge-tools ${open ? 'open' : ''} ${showEffect ? 'effect-active' : ''}`} style={rootStyle}>
+    <div ref={rootRef} className={`edge-tools ${open ? 'open' : ''} ${showEffect ? 'effect-active' : ''} ${isDragging ? 'is-dragging' : ''}`} style={rootStyle}>
       <button
         className="edge-strip"
+        onPointerDown={(event) => { if (!open) onStripPointerDown(event) }}
         onClick={handleStripClick}
         aria-label="书架工具"
       >
-        <img className="edge-img" src={logoSrc} alt="" />
+        <img className="edge-img" src={logoSrc} alt="" draggable={false} />
         {effectSrc && showEffect && (
-          <img className="edge-effect" src={effectSrc} alt="" />
+          <img className="edge-effect" src={effectSrc} alt="" draggable={false} />
         )}
       </button>
       <div className="edge-menu" aria-hidden={!open}>

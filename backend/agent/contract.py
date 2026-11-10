@@ -177,6 +177,7 @@ class CgsMcpChatRequest(BaseModel):
     prompt: str = Field(min_length=1)
     llm: CgsMcpLlmRequest
     preview_mode: bool = False
+    supervisor_mode: bool = False
     book_context: BookContext | None = None
     attach_book_id: str | None = None
     attach_book_ids: list[str] | None = None

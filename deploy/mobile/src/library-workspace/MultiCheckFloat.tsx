@@ -1,5 +1,5 @@
 import { useEffect, useState, type CSSProperties, type ReactNode } from 'react'
-import { CheckCheck, Eraser, LoaderCircle, Move, Save, Trash2 } from 'lucide-react'
+import { CheckCheck, Eraser, Move, Save, Trash2 } from 'lucide-react'
 import { CustomIcon } from '../icons/CustomIcon'
 import type { ShelfWorkspaceActions, ShelfWorkspaceView } from './LibraryWorkspace'
 import { MULTI_CHECK_PRIMARY_BATCH_ACTIONS, type MultiCheckBatchAction } from './libraryCore'
@@ -32,9 +32,11 @@ export function MultiCheckFloat({
 
   const count = shelfView.multiCheckedIds.length
   const empty = count === 0
-  const running = shelfView.busy === 'multi-check'
-  const cacheDisabled = empty || running || shelfView.connection !== 'online'
-  const handleDisabled = empty || running
+  // `busy === 'multi-check'` now only covers save/remove batches. A cache batch leaves the
+  // float free: its progress lives in the queue and shows on the cache button alone.
+  const handleRunning = shelfView.busy === 'multi-check'
+  const cacheDisabled = empty || shelfView.connection !== 'online'
+  const handleDisabled = empty || handleRunning
   const delIsHard = shelfView.deleteHardMode
   const primaryActions = MULTI_CHECK_PRIMARY_BATCH_ACTIONS.map((action) => {
     if (action === 'cacheAdd') {
@@ -44,7 +46,10 @@ export function MultiCheckFloat({
         className: 'multi-check-cache',
         disabled: cacheDisabled,
         ariaLabel: `缓存选中 ${count} 项`,
-        content: running ? <LoaderCircle className="spin" size={16} /> : <CustomIcon name="cacheAdd" size={16} className="cache-add-icon" />,
+        // Fire-and-forget: the click enqueues and the selection clears, so a spinner here would
+        // blink once and vanish. Ongoing work is reported by the tile states, the queue row in
+        // the drawer, and the drain toast.
+        content: <CustomIcon name="cacheAdd" size={16} className="cache-add-icon" />,
       }
     }
     if (action === 'attachAdd') {
@@ -124,7 +129,7 @@ export function MultiCheckFloat({
           type="button"
           className="icon-only"
           onClick={() => shelfActions.selectAllCurrentPage(shelfView.pagedShelf.map((book) => book.id))}
-          disabled={running || !shelfView.pagedShelf.length}
+          disabled={handleRunning || !shelfView.pagedShelf.length}
           aria-label="全选当前页"
         >
           <CheckCheck size={14} />

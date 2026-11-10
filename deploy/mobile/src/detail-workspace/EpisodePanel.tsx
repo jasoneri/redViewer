@@ -1,8 +1,9 @@
-import { LoaderCircle, Save, Trash2 } from 'lucide-react'
+import { Hourglass, LoaderCircle, Save, Trash2 } from 'lucide-react'
 import { CustomIcon } from '../icons/CustomIcon'
 import { Cover } from '../shared/Cover'
 import { ProgressMeter, ShelfPager } from '../shared/Cover'
 import type { LibraryItem } from '../mobileStore'
+import { useCacheTaskPhase } from '../offline-cache/useCacheTask'
 import type { DetailActions, DetailSelectors, DetailView } from './DetailWorkspace'
 
 export function EpisodePanel({
@@ -71,6 +72,8 @@ function EpisodeTile({
   const episodePageCount = detailSelectors.episodePageCount(episode, cachedEpisode)
   const title = episode.ep || episode.title
   const dogEarOpen = detailView.openOpsId === episode.id
+  // Per-episode queue state keeps the download visible without disabling the rest of the grid.
+  const cachePhase = useCacheTaskPhase(episode.id)
 
   return (
     <article style={{ display: 'grid', gap: 6, minWidth: 0 }}>
@@ -104,12 +107,14 @@ function EpisodeTile({
                 detailActions.closeOps()
                 void detailActions.cacheItem(episode)
               }}
-              disabled={detailView.connection !== 'online' || !!detailView.busy}
+              disabled={detailView.connection !== 'online' || Boolean(cachePhase)}
               aria-label={`${cachedEpisode ? '更新缓存' : '缓存章节'} ${title}`}
             >
-              {detailView.busy === `cache:${episode.id}`
+              {cachePhase === 'running'
                 ? <LoaderCircle className="spin" size={15} />
-                : <CustomIcon name="cacheAdd" size={15} className="cache-add-icon" />}
+                : cachePhase === 'queued'
+                  ? <Hourglass size={15} />
+                  : <CustomIcon name="cacheAdd" size={15} className="cache-add-icon" />}
             </button>
           )}
           <button

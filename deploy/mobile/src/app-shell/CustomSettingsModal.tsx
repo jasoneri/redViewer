@@ -8,7 +8,7 @@ type CustomSettingsModalProps = {
   selectedSkin: string
   availableSkins: string[]
   onSkinChange: (skinId: string) => void
-  onRestoreSettings: () => void
+  onRestoreSettings: () => void | Promise<void>
 }
 
 export function CustomSettingsModal({
@@ -46,7 +46,7 @@ export function CustomSettingsModal({
           </label>
 
           <div className="drawer-action-grid">
-            <button type="button" className="drawer-action-card" onClick={onRestoreSettings}>
+            <button type="button" className="drawer-action-card" onClick={() => void onRestoreSettings()}>
               <CustomIcon name="reset" size={18} />
               <span>还原设置</span>
             </button>

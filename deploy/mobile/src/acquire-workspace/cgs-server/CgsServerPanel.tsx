@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { BookOpen, FolderOpen, LoaderCircle, PlugZap, RefreshCw, Search, Tags, UserRound, X } from 'lucide-react'
 import { Tag } from 'antd'
 import { CustomIcon } from '../../icons/CustomIcon'
+import { readProxyHistory as readCgsProxyHistory, saveProxyHistory as saveCgsProxyHistory } from '../../shared/proxyHistory'
 import { Cover } from '../../shared/Cover'
 import { ConfDrawerSaveButton, useConfDrawerSaveFeedback } from '../../shared/confDrawerSaveFeedback'
 import { InputHistoryMenu, NativeSelectMenu } from '../../shared/NativeDropdownMenu'
@@ -20,51 +21,7 @@ import type {
   CgsServerPanelView,
 } from '../acquireTypes'
 
-const CGS_PROXY_HISTORY_KEY = 'redviewer:cgs-proxy-history'
-const CGS_PROXY_HISTORY_LIMIT = 8
 
-function normalizeCgsProxyHistoryValue(value: string): string {
-  return value.trim()
-}
-
-function dedupeCgsProxyHistory(values: string[]): string[] {
-  const seen = new Set<string>()
-  const result: string[] = []
-  for (const value of values) {
-    const normalized = normalizeCgsProxyHistoryValue(value)
-    if (!normalized || seen.has(normalized)) continue
-    seen.add(normalized)
-    result.push(normalized)
-    if (result.length >= CGS_PROXY_HISTORY_LIMIT) break
-  }
-  return result
-}
-
-function readCgsProxyHistory(): string[] {
-  if (typeof window === 'undefined') return []
-  try {
-    const raw = window.localStorage.getItem(CGS_PROXY_HISTORY_KEY)
-    if (!raw) return []
-    const parsed = JSON.parse(raw)
-    return Array.isArray(parsed) ? dedupeCgsProxyHistory(parsed.filter((item): item is string => typeof item === 'string')) : []
-  } catch {
-    return []
-  }
-}
-
-function saveCgsProxyHistory(value: string, currentHistory: string[]): string[] {
-  const normalized = normalizeCgsProxyHistoryValue(value)
-  if (!normalized) return currentHistory
-  const nextHistory = dedupeCgsProxyHistory([normalized, ...currentHistory])
-  if (typeof window !== 'undefined') {
-    try {
-      window.localStorage.setItem(CGS_PROXY_HISTORY_KEY, JSON.stringify(nextHistory))
-    } catch {
-      // Ignore storage quota or privacy-mode failures; the input still works.
-    }
-  }
-  return nextHistory
-}
 
 function CgsSearchControls({
   serverView,

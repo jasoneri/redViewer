@@ -1,5 +1,6 @@
 import { RvAgentDrawerSettings, RvAgentPanel, RvAgentPreferenceSheet } from './rv-agent/RvAgentPanel'
 import { CgsServerDrawerSettings, CgsServerPanel } from './cgs-server/CgsServerPanel'
+import { SubscribeSheet } from './subscribe/SubscribeSheet'
 import { CgsGateFlight, CgsSubmitFloat } from './acquireUi'
 import type {
   AcquireWorkspaceActions,
@@ -15,6 +16,8 @@ import type {
   CgsServerPanelActions,
   CgsServerPanelSelectors,
   CgsServerPanelView,
+  SubscribeSheetActions,
+  SubscribeSheetView,
 } from './acquireTypes'
 
 export type AcquireWorkspaceProps = {
@@ -27,6 +30,8 @@ export type AcquireWorkspaceProps = {
   rvAgentActions: RvAgentPanelActions
   rvAgentDrawerView: RvAgentDrawerView
   rvAgentDrawerActions: RvAgentDrawerActions
+  subscribeSheetView: SubscribeSheetView
+  subscribeSheetActions: SubscribeSheetActions
   acquireActions: AcquireWorkspaceActions
   acquireRefs: AcquireWorkspaceRefs
 }
@@ -48,6 +53,8 @@ export function AcquireWorkspace({
   rvAgentActions,
   rvAgentDrawerView,
   rvAgentDrawerActions,
+  subscribeSheetView,
+  subscribeSheetActions,
   acquireActions,
   acquireRefs,
 }: AcquireWorkspaceProps) {
@@ -76,6 +83,8 @@ export function AcquireWorkspace({
       ))}
 
       <CgsSubmitFloat acquireView={acquireView} acquireActions={acquireActions} />
+
+      {subscribeSheetView.open && <SubscribeSheet view={subscribeSheetView} actions={subscribeSheetActions} />}
 
       {rvAgentDrawerView.preferenceOpen && <RvAgentPreferenceSheet drawerView={rvAgentDrawerView} drawerActions={rvAgentDrawerActions} />}
     </section>

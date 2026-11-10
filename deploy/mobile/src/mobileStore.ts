@@ -36,10 +36,27 @@ export type LibraryResponse = {
   path_configured?: boolean
 }
 
+import { invoke } from '@tauri-apps/api/core'
+
 export type Manifest = LibraryItem & {
   page_count: number
   pages: string[]
   version: string
+}
+
+/**
+ * WebDAV preferences held in `localStorage`.
+ *
+ * `endpoint` is the whole address the user types, including any subdirectory, e.g.
+ * `https://host/dav/openlist/cgs-webdav/manga`. It replaced a separate `root` field: the two
+ * only ever concatenated into one URL, and two values that must be joined correctly are two
+ * ways to produce a wrong address.
+ *
+ * The password is deliberately absent — see `webdav_save_password`.
+ */
+export type WebDavConfigStorage = {
+  endpoint: string
+  user: string
 }
 
 export type Progress = {
@@ -66,6 +83,13 @@ export type CachedItem = {
   version: string
   status: 'cached' | 'partial'
   pages: string[]
+  /**
+   * WebDAV dedupe fingerprint (`id|page count|total bytes`).
+   *
+   * The remote tree carries no checksums, so identity is taken from what the server does
+   * report: the same path plus the same byte total means the same chapter.
+   */
+  webdav_sig?: string
 }
 
 type StoredCachedItem = Omit<CachedItem, 'meta'> & {
@@ -335,8 +359,13 @@ function fallbackUUID(): string {
   })
 }
 
-export async function apiGet<T>(backendUrl: string, path: string): Promise<T> {
-  const response = await fetch(buildUrl(backendUrl, path))
+export async function apiGet<T>(
+  backendUrl: string,
+  path: string,
+  headers: Record<string, string> = {},
+  signal?: AbortSignal,
+): Promise<T> {
+  const response = await fetch(buildUrl(backendUrl, path), signal ? { headers, signal } : { headers })
   if (!response.ok) throw new Error(`${response.status} ${await response.text()}`)
   return response.json() as Promise<T>
 }
@@ -352,6 +381,46 @@ export async function apiPost<T>(
     headers: { 'Content-Type': 'application/json', ...headers },
     body: JSON.stringify(body),
   })
+  if (!response.ok) throw new Error(`${response.status} ${await response.text()}`)
+  return response.json() as Promise<T>
+}
+
+export async function apiPut<T>(
+  backendUrl: string,
+  path: string,
+  body: unknown,
+  headers: Record<string, string> = {},
+): Promise<T> {
+  const response = await fetch(buildUrl(backendUrl, path), {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json', ...headers },
+    body: JSON.stringify(body),
+  })
+  if (!response.ok) throw new Error(`${response.status} ${await response.text()}`)
+  return response.json() as Promise<T>
+}
+
+export async function apiPatch<T>(
+  backendUrl: string,
+  path: string,
+  body: unknown,
+  headers: Record<string, string> = {},
+): Promise<T> {
+  const response = await fetch(buildUrl(backendUrl, path), {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', ...headers },
+    body: JSON.stringify(body),
+  })
+  if (!response.ok) throw new Error(`${response.status} ${await response.text()}`)
+  return response.json() as Promise<T>
+}
+
+export async function apiDelete<T>(
+  backendUrl: string,
+  path: string,
+  headers: Record<string, string> = {},
+): Promise<T> {
+  const response = await fetch(buildUrl(backendUrl, path), { method: 'DELETE', headers })
   if (!response.ok) throw new Error(`${response.status} ${await response.text()}`)
   return response.json() as Promise<T>
 }
@@ -402,6 +471,14 @@ export async function updateCachedItemMeta(id: string, meta: Partial<LibraryMeta
 }
 
 export async function getCachedPages(item: CachedItem): Promise<string[]> {
+  // A WebDAV chapter keeps its pages as files and records their names in `pages`, with no
+  // `PAGE_STORE` rows at all. That is deliberate: a chapter's bytes are 20-50 MB, and
+  // holding them as page blobs would pin the whole chapter in memory while the reader
+  // shows one page. Reading them back is a filesystem listing plus `convertFileSrc`.
+  if (item.pages.length > 0 && item.status === 'cached' && item.pages.every((page) => page.startsWith('webdav:'))) {
+    return getWebdavCachedPages(item)
+  }
+
   const db = await openDb()
   const tx = db.transaction(PAGE_STORE, 'readonly')
   const store = tx.objectStore(PAGE_STORE)
@@ -416,8 +493,45 @@ export async function getCachedPages(item: CachedItem): Promise<string[]> {
   })
 }
 
-export async function getCachedCover(item: Pick<CachedItem, 'id' | 'cached_pages'>): Promise<string> {
+/**
+ * Resolve a WebDAV chapter's page URLs.
+ *
+ * Each marker in `item.pages` encodes the book, chapter, and archive shape, so the local
+ * directory can be rebuilt from the row alone — no absolute path is stored in IndexedDB,
+ * which would break if the app's data directory ever moved.
+ */
+async function getWebdavCachedPages(item: CachedItem): Promise<string[]> {
+  const { localPageUrls, loadPassword } = await import('./webdav-workspace/webdavClient')
+  const marker = item.pages.find((page) => page.startsWith(WEBDAV_PAGE_PREFIX))
+  if (!marker) throw new Error(`WebDAV page marker missing: ${item.id}`)
+
+  // Shape: webdav:<book>|<chapter>|<dir|cbz>. Only the archive shape is needed here;
+  // book and chapter come from the row, which is authoritative.
+  const fromCbz = marker.endsWith('|cbz')
+  const { loadWebDavProxy } = await import('./webdav-workspace/WebdavWorkspace')
+  const config = { ...loadWebDavConfig(), password: await loadPassword(), proxy: loadWebDavProxy() }
+  return localPageUrls(config, item.book, item.ep, fromCbz)
+}
+
+export async function getCachedCover(item: Pick<CachedItem, 'id' | 'cached_pages'> & Partial<Pick<CachedItem, 'book' | 'ep' | 'pages'>>): Promise<string> {
   if (item.cached_pages <= 0) return ''
+
+  // WebDAV chapters have no page blobs; their first page file serves as the cover, which
+  // is the same image the blob path would have produced.
+  if (item.pages && isWebdavItem(item as CachedItem) && item.book && item.ep) {
+    try {
+      const { localPageUrls, loadPassword } = await import('./webdav-workspace/webdavClient')
+      const fromCbz = item.pages.some((page) => page.endsWith('|cbz'))
+      const { loadWebDavProxy } = await import('./webdav-workspace/WebdavWorkspace')
+  const config = { ...loadWebDavConfig(), password: await loadPassword(), proxy: loadWebDavProxy() }
+      const urls = await localPageUrls(config, item.book, item.ep, fromCbz)
+      return urls[0] ?? ''
+    } catch {
+      // A missing directory just means no cover; the shelf already handles an empty URL.
+      return ''
+    }
+  }
+
   const row = await txStore<StoredPageRow | undefined>(PAGE_STORE, 'readonly', (store) => store.get(pageKey(item.id, 0)))
   return row?.blob ? URL.createObjectURL(row.blob) : ''
 }
@@ -468,10 +582,27 @@ export async function syncPendingProgress(backendUrl: string): Promise<{ synced:
   return { synced, failed }
 }
 
+/** The single abort shape this module throws, so callers can test it without string matching. */
+export function abortError(): Error {
+  const error = new Error('aborted')
+  error.name = 'AbortError'
+  return error
+}
+
+/**
+ * Download one chapter's pages into `PAGE_STORE`.
+ *
+ * `signal` makes the download cancellable — used by the offline cache queue when the user
+ * clears the queue. Only the in-flight `fetch` is interrupted; page blobs already committed
+ * stay, and the meta row keeps `status: 'partial'` with the count it reached, which is the
+ * same state a failed page produces. That keeps one partial-cache shape in the app instead
+ * of a second "cancelled" variant every reader would have to understand.
+ */
 export async function cacheManifest(
   backendUrl: string,
   manifest: Manifest,
   onProgress: (done: number, total: number) => void,
+  signal?: AbortSignal,
 ): Promise<CachedItem> {
   const cached: CachedItem = {
     id: manifest.id,
@@ -491,10 +622,12 @@ export async function cacheManifest(
   await txStore(META_STORE, 'readwrite', (store) => store.put(cached))
 
   for (let index = 0; index < manifest.pages.length; index += 1) {
+    if (signal?.aborted) throw abortError()
     const pageUrl = buildUrl(backendUrl, manifest.pages[index])
-    const response = await fetch(pageUrl)
+    const response = await fetch(pageUrl, signal ? { signal } : undefined)
     if (!response.ok) throw new Error(`page ${index + 1}: ${response.status}`)
     const blob = await response.blob()
+    if (signal?.aborted) throw abortError()
     await txStore(PAGE_STORE, 'readwrite', (store) => store.put({ key: pageKey(manifest.id, index), blob }))
     cached.cached_pages = index + 1
     cached.status = cached.cached_pages === manifest.page_count ? 'cached' : 'partial'
@@ -505,16 +638,170 @@ export async function cacheManifest(
   return cached
 }
 
+export const WEBDAV_CONFIG_KEY = 'rv_mobile_webdav_config'
+
+/**
+ * Marker prefix for a WebDAV chapter's `pages` entries.
+ *
+ * The offline shelf stores page *names* for WebDAV rows rather than blob keys, so the
+ * reader can tell a file-backed chapter from a blob-backed one without a schema change.
+ * Shape: `webdav:<book>|<chapter>|<dir|cbz>`.
+ */
+export const WEBDAV_PAGE_PREFIX = 'webdav:'
+
+/** Build the single marker entry a WebDAV `CachedItem` carries in `pages`. */
+export function webdavPageMarker(book: string, chapter: string, fromCbz: boolean): string {
+  return `${WEBDAV_PAGE_PREFIX}${book}|${chapter}|${fromCbz ? 'cbz' : 'dir'}`
+}
+
+/**
+ * Record a downloaded WebDAV chapter in the offline shelf.
+ *
+ * Only metadata goes to IndexedDB; the page bytes are already on disk. `cached_pages`
+ * is set to the page count so the shelf's existing "downloaded" affordances work, and
+ * `pages` holds the marker that `getCachedPages` resolves back to file URLs.
+ */
+export async function registerWebdavChapter(input: {
+  id: string
+  book: string
+  ep: string
+  title: string
+  meta: Partial<LibraryMeta>
+  pageCount: number
+  fromCbz: boolean
+  signature?: string
+}): Promise<CachedItem> {
+  const row: CachedItem = {
+    id: input.id,
+    book: input.book,
+    ep: input.ep,
+    title: input.title,
+    first_img: null,
+    meta: normalizeLibraryMeta({ ...input.meta, pages: input.meta.pages ?? input.pageCount }),
+    page_count: input.pageCount,
+    cached_pages: input.pageCount,
+    cached_at: Date.now(),
+    version: 'webdav',
+    status: 'cached',
+    pages: [webdavPageMarker(input.book, input.ep, input.fromCbz)],
+    webdav_sig: input.signature,
+  }
+  await txStore(META_STORE, 'readwrite', (store) => store.put(row))
+  return row
+}
+
+/**
+ * Remove a WebDAV chapter's metadata row.
+ *
+ * Its pages are files rather than `PAGE_STORE` rows, so `deleteCachedItem`'s blob loop
+ * would be a no-op; the caller removes the directory through the Rust side instead.
+ */
+export async function forgetWebdavChapter(id: string): Promise<void> {
+  await txStore(META_STORE, 'readwrite', (store) => store.delete(id))
+}
+
+export function isWebdavItem(item: Pick<CachedItem, 'pages'>): boolean {
+  return item.pages.some((page) => page.startsWith(WEBDAV_PAGE_PREFIX))
+}
+
+/**
+ * WebDAV preferences held in `localStorage`.
+ *
+ * The password is deliberately absent: it lives in the platform secret store (see
+ * `webdav_save_password`). `WebDavConfig` in the webdav workspace adds it in memory only
+ * for the duration of a session.
+ */
+export type WebDavConfig = WebDavConfigStorage
+
+export const DEFAULT_WEBDAV_CONFIG: WebDavConfig = {
+  endpoint: '',
+  user: '',
+}
+
+/**
+ * Read the stored preferences.
+ *
+ * A `password` field written by an older build is dropped here rather than returned, and
+ * the caller migrates it into the secret store once. A `root` written by the older
+ * two-field model is folded back into `endpoint`, so an existing configuration keeps
+ * working instead of silently pointing at the wrong place.
+ */
+export function loadWebDavConfig(): WebDavConfig {
+  if (typeof localStorage === 'undefined') return { ...DEFAULT_WEBDAV_CONFIG }
+  const raw = localStorage.getItem(WEBDAV_CONFIG_KEY)
+  if (!raw) return { ...DEFAULT_WEBDAV_CONFIG }
+  try {
+    // `root` and `password` belonged to older shapes of this record and are not part of the
+    // current type, so they are read from a loosely typed view rather than widening it.
+    const parsed = JSON.parse(raw) as Partial<WebDavConfig> & { password?: unknown; root?: unknown }
+    const endpoint = typeof parsed?.endpoint === 'string' ? parsed.endpoint : ''
+    const legacyRoot = typeof parsed?.root === 'string' ? parsed.root.trim().replace(/^\/+|\/+$/g, '') : ''
+    return {
+      // Only append a legacy root that the endpoint does not already end with, or a stored
+      // `endpoint` that already contains it would be duplicated.
+      endpoint: legacyRoot && !endpoint.endsWith(`/${legacyRoot}`)
+        ? `${endpoint.replace(/\/+$/, '')}/${legacyRoot}`
+        : endpoint,
+      user: typeof parsed?.user === 'string' ? parsed.user : '',
+    }
+  } catch {
+    return { ...DEFAULT_WEBDAV_CONFIG }
+  }
+}
+
+/** Persist preferences. Never writes a password. */
+export function saveWebDavConfig(config: WebDavConfig): WebDavConfig {
+  const next: WebDavConfig = {
+    endpoint: config.endpoint.trim().replace(/\/+$/, ''),
+    user: config.user,
+  }
+  if (typeof localStorage !== 'undefined') {
+    localStorage.setItem(WEBDAV_CONFIG_KEY, JSON.stringify(next))
+  }
+  return next
+}
+
+/**
+ * A password left in `localStorage` by a build from before the secret store was used.
+ *
+ * Returned once so it can be migrated, after which the caller strips it. Without this the
+ * plaintext copy would survive every upgrade.
+ */
+export function takeLegacyWebDavPassword(): string {
+  if (typeof localStorage === 'undefined') return ''
+  const raw = localStorage.getItem(WEBDAV_CONFIG_KEY)
+  if (!raw) return ''
+  try {
+    const parsed = JSON.parse(raw) as { password?: unknown }
+    return typeof parsed?.password === 'string' ? parsed.password : ''
+  } catch {
+    return ''
+  }
+}
+
+
 export async function deleteCachedItem(item: CachedItem): Promise<void> {
   const readCleanupKey = progressKey(item.book, item.ep)
-  await txStores([META_STORE, PAGE_STORE, PROGRESS_STORE, QUEUE_STORE], 'readwrite', async (stores) => {
-    stores[META_STORE].delete(item.id)
-    stores[PROGRESS_STORE].delete(readCleanupKey)
-    stores[QUEUE_STORE].delete(readCleanupKey)
-    for (let index = 0; index < item.pages.length; index += 1) {
-      stores[PAGE_STORE].delete(pageKey(item.id, index))
-    }
-  })
+
+  if (isWebdavItem(item)) {
+    // A WebDAV chapter's bytes are files, so the blob loop below would delete nothing and
+    // silently leave the download on disk. Its directory is removed through the Rust side
+    // instead. Handling it here covers every deletion path — single item, whole series,
+    // and the scheduled offline cleanup — so no caller needs to know which kind it holds.
+    await removeWebdavChapterFiles(item)
+  } else {
+    await txStores([META_STORE, PAGE_STORE, PROGRESS_STORE, QUEUE_STORE], 'readwrite', async (stores) => {
+      stores[META_STORE].delete(item.id)
+      stores[PROGRESS_STORE].delete(readCleanupKey)
+      stores[QUEUE_STORE].delete(readCleanupKey)
+      for (let index = 0; index < item.pages.length; index += 1) {
+        stores[PAGE_STORE].delete(pageKey(item.id, index))
+      }
+    })
+  }
+
+  await forgetWebdavChapter(item.id)
+
   const completedAt = loadOfflineReadCleanupCompletedAt()
   if (completedAt[readCleanupKey]) {
     delete completedAt[readCleanupKey]
@@ -522,8 +809,28 @@ export async function deleteCachedItem(item: CachedItem): Promise<void> {
   }
 }
 
+/** Delete the on-disk directory for one WebDAV chapter. */
+async function removeWebdavChapterFiles(item: CachedItem): Promise<void> {
+  const { removeChapter, loadPassword } = await import('./webdav-workspace/webdavClient')
+  const { loadWebDavProxy } = await import('./webdav-workspace/WebdavWorkspace')
+  const config = { ...loadWebDavConfig(), password: await loadPassword(), proxy: loadWebDavProxy() }
+  await removeChapter(config, item.book, item.ep)
+}
+
 export async function clearOfflineCache(): Promise<OfflineCacheClearSummary> {
   const cachedItems = await loadCachedItems()
+
+  // WebDAV chapters keep their bytes as files, which `PAGE_STORE.clear()` cannot reach.
+  // Without this, "clear cache" would report success while leaving every download on disk.
+  for (const item of cachedItems) {
+    if (!isWebdavItem(item)) continue
+    try {
+      await removeWebdavChapterFiles(item)
+    } catch {
+      // A missing directory is the normal case on a second run; nothing to report.
+    }
+  }
+
   await txStores([META_STORE, PAGE_STORE, PROGRESS_STORE, QUEUE_STORE], 'readwrite', async (stores) => {
     stores[META_STORE].clear()
     stores[PAGE_STORE].clear()

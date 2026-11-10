@@ -14,6 +14,577 @@ from agent.transport.mcp_tools import McpToolDescriptions
 
 REQUIRED_MCP_TOOLS = frozenset({'cgs_reset_work_state'})
 DEFAULT_HIDDEN_TOOL_NAMES = frozenset({'cgs_reset_work_state', 'cgs_list_sites'})
+BACKEND_OWNED_OPENAI_TOOLS: tuple[dict[str, Any], ...] = (
+    {
+        'type': 'function',
+        'function': {
+            'name': 'cgs_supervisor_triage',
+            'description': 'Run one redViewer CGS supervisor triage cycle, including deterministic queue maintenance, backlog discovery, prioritized recommendations, and the next safe inspection/planner tool for attention tasks.',
+            'parameters': {
+                'type': 'object',
+                'properties': {
+                    'limit': {
+                        'type': 'integer',
+                        'minimum': 1,
+                        'maximum': 20,
+                        'description': 'Maximum recommendation rows to return. Defaults to 5.',
+                    },
+                },
+                'additionalProperties': False,
+            },
+        },
+    },
+    {
+        'type': 'function',
+        'function': {
+            'name': 'cgs_queue_status',
+            'description': 'List redViewer-owned CGS background queue status, active tasks, failed tasks, needs_user tasks, CGS submit backpressure, and supervisor state so the agent can discover work without a task_id.',
+            'parameters': {
+                'type': 'object',
+                'properties': {
+                    'statuses': {
+                        'type': 'array',
+                        'items': {
+                            'type': 'string',
+                            'enum': ['queued_waiting_cgs', 'running', 'completed', 'failed', 'cancelled', 'needs_user'],
+                        },
+                        'description': 'Optional status filter. Defaults to queued_waiting_cgs, running, failed, and needs_user.',
+                    },
+                    'limit': {
+                        'type': 'integer',
+                        'minimum': 1,
+                        'maximum': 50,
+                        'description': 'Maximum task rows to return. Defaults to 10.',
+                    },
+                },
+                'additionalProperties': False,
+            },
+        },
+    },
+    {
+        'type': 'function',
+        'function': {
+            'name': 'cgs_inspect_task',
+            'description': 'Inspect a redViewer-owned CGS background task by task_id, including snapshot, recent events, and supervisor state.',
+            'parameters': {
+                'type': 'object',
+                'properties': {
+                    'task_id': {
+                        'type': 'string',
+                        'description': 'The task_id returned by cgs_submit_books.',
+                    },
+                    'after_event_seq': {
+                        'type': 'integer',
+                        'minimum': 0,
+                        'description': 'Only return task events with seq greater than this value.',
+                    },
+                },
+                'required': ['task_id'],
+                'additionalProperties': False,
+            },
+        },
+    },
+    {
+        'type': 'function',
+        'function': {
+            'name': 'cgs_watch_task',
+            'description': 'Watch incremental events for a redViewer-owned CGS background task by task_id and event cursor without returning the full task payload.',
+            'parameters': {
+                'type': 'object',
+                'properties': {
+                    'task_id': {
+                        'type': 'string',
+                        'description': 'The task_id returned by cgs_submit_books.',
+                    },
+                    'after_event_seq': {
+                        'type': 'integer',
+                        'minimum': 0,
+                        'description': 'Only return task events with seq greater than this value. Use 0 for the first watch call.',
+                    },
+                },
+                'required': ['task_id'],
+                'additionalProperties': False,
+            },
+        },
+    },
+    {
+        'type': 'function',
+        'function': {
+            'name': 'cgs_redrive_task',
+            'description': 'Redrive a redViewer-owned needs_user CGS task into a child background download task after resolving the submit mapping.',
+            'parameters': {
+                'type': 'object',
+                'properties': {
+                    'parent_task_id': {
+                        'type': 'string',
+                        'description': 'The needs_user parent task_id to redrive.',
+                    },
+                    'session_id': {
+                        'type': 'string',
+                        'description': 'CGS session_id to submit the mapped payload.',
+                    },
+                    'book_keys': {
+                        'type': 'array',
+                        'items': {'type': 'string'},
+                        'description': 'CGS book keys for whole-book submission. Use [] when episode_selections is provided.',
+                    },
+                    'episode_selections': {
+                        'type': 'array',
+                        'items': {
+                            'type': 'object',
+                            'properties': {
+                                'book_key': {'type': 'string'},
+                                'episode_keys': {
+                                    'type': 'array',
+                                    'items': {'type': 'string'},
+                                },
+                            },
+                            'required': ['book_key', 'episode_keys'],
+                            'additionalProperties': False,
+                        },
+                        'description': 'Exact mapped episode keys to submit.',
+                    },
+                    'episode_select': {
+                        'type': 'object',
+                        'properties': {
+                            'mode': {'type': 'string', 'enum': ['latest', 'first', 'all']},
+                            'num': {'type': 'integer', 'minimum': 1},
+                        },
+                        'required': ['mode', 'num'],
+                        'additionalProperties': False,
+                    },
+                    'reason': {
+                        'type': 'string',
+                        'description': 'Short reason for the redrive, for example episode_mapping_resolved.',
+                    },
+                },
+                'required': ['parent_task_id', 'session_id'],
+                'additionalProperties': False,
+            },
+        },
+    },
+    {
+        'type': 'function',
+        'function': {
+            'name': 'cgs_redrive_plan',
+            'description': 'Redrive multiple planned payloads from a redViewer-owned needs_user CGS task into child background download tasks after a planner returns redrive_payloads.',
+            'parameters': {
+                'type': 'object',
+                'properties': {
+                    'parent_task_id': {
+                        'type': 'string',
+                        'description': 'The needs_user parent task_id to redrive.',
+                    },
+                    'redrive_payloads': {
+                        'type': 'array',
+                        'minItems': 1,
+                        'maxItems': 20,
+                        'items': {
+                            'type': 'object',
+                            'properties': {
+                                'session_id': {'type': 'string'},
+                                'book_keys': {
+                                    'type': 'array',
+                                    'items': {'type': 'string'},
+                                },
+                                'episode_selections': {
+                                    'type': 'array',
+                                    'items': {
+                                        'type': 'object',
+                                        'properties': {
+                                            'book_key': {'type': 'string'},
+                                            'episode_keys': {
+                                                'type': 'array',
+                                                'items': {'type': 'string'},
+                                            },
+                                        },
+                                        'required': ['book_key', 'episode_keys'],
+                                        'additionalProperties': False,
+                                    },
+                                },
+                                'episode_select': {
+                                    'type': 'object',
+                                    'properties': {
+                                        'mode': {'type': 'string', 'enum': ['latest', 'first', 'all']},
+                                        'num': {'type': 'integer', 'minimum': 1},
+                                    },
+                                    'required': ['mode', 'num'],
+                                    'additionalProperties': False,
+                                },
+                            },
+                            'required': ['session_id'],
+                            'additionalProperties': False,
+                        },
+                        'description': 'Planner-produced redrive_payloads. Each item must include session_id and either book_keys or exact episode_selections.',
+                    },
+                    'reason': {
+                        'type': 'string',
+                        'description': 'Short reason for the redrive plan, for example repair_retry_split_planned.',
+                    },
+                },
+                'required': ['parent_task_id', 'redrive_payloads'],
+                'additionalProperties': False,
+            },
+        },
+    },
+    {
+        'type': 'function',
+        'function': {
+            'name': 'cgs_redrive_repair_plan',
+            'description': 'Approve and redrive the stored verified repair_plan on a redViewer-owned needs_user CGS task. Use this instead of reconstructing repair_plan.redrive_payload by hand.',
+            'parameters': {
+                'type': 'object',
+                'properties': {
+                    'parent_task_id': {
+                        'type': 'string',
+                        'description': 'The needs_user parent task_id with dlq.repair_plan.',
+                    },
+                    'reason': {
+                        'type': 'string',
+                        'description': 'Short approval/redrive reason, for example approved_cross_site_repair_plan.',
+                    },
+                    'approved_by': {
+                        'type': 'string',
+                        'description': 'Approval actor label for the audit trail. Use rv_agent unless the user explicitly supplies another label.',
+                    },
+                    'approve_model_proposal': {
+                        'type': 'boolean',
+                        'description': 'Must be true to execute repair plans derived from validated_mapping_proposal or other non-deterministic mapping sources.',
+                    },
+                },
+                'required': ['parent_task_id'],
+                'additionalProperties': False,
+            },
+        },
+    },
+    {
+        'type': 'function',
+        'function': {
+            'name': 'cgs_cancel_task',
+            'description': 'Cancel a redViewer-owned CGS background task and record a structured user reason for future automation guardrails.',
+            'parameters': {
+                'type': 'object',
+                'properties': {
+                    'task_id': {
+                        'type': 'string',
+                        'description': 'The CGS background task_id to cancel.',
+                    },
+                    'reason': {
+                        'type': 'string',
+                        'enum': ['user_stop', 'not_interested', 'wrong_book', 'wrong_site', 'storage_limit', 'manual_pause'],
+                        'description': 'Why the task is being cancelled. Use not_interested/manual_pause only when the user explicitly expresses that preference.',
+                    },
+                    'message': {
+                        'type': 'string',
+                        'description': 'Optional short user-facing note about the cancellation.',
+                        'maxLength': 200,
+                    },
+                    'remember': {
+                        'type': 'boolean',
+                        'description': 'Whether this reason may be used as taste-memory evidence. Defaults to true.',
+                    },
+                },
+                'required': ['task_id'],
+                'additionalProperties': False,
+            },
+        },
+    },
+    {
+        'type': 'function',
+        'function': {
+            'name': 'cgs_plan_reader_redrive',
+            'description': 'Plan a deterministic redrive payload for a needs_user reader-completed CGS task after cgs_list_book_episodes returns exact episode data.',
+            'parameters': {
+                'type': 'object',
+                'properties': {
+                    'parent_task_id': {
+                        'type': 'string',
+                        'description': 'The needs_user reader-completed parent task_id to map.',
+                    },
+                    'session_id': {
+                        'type': 'string',
+                        'description': 'CGS session_id to include in the planned redrive payload.',
+                    },
+                    'book_key': {
+                        'type': 'string',
+                        'description': 'CGS book_key from cgs_list_book_episodes.',
+                    },
+                    'episodes': {
+                        'type': 'array',
+                        'items': {
+                            'type': 'object',
+                            'properties': {
+                                'episode_key': {'type': 'string'},
+                                'idx': {},
+                                'name': {'type': 'string'},
+                                'downloaded': {'type': 'boolean'},
+                            },
+                            'required': ['episode_key', 'idx', 'name'],
+                            'additionalProperties': True,
+                        },
+                        'description': 'Episodes returned by cgs_list_book_episodes for the same book_key.',
+                    },
+                    'max_next': {
+                        'type': 'integer',
+                        'minimum': 1,
+                        'maximum': 5,
+                        'description': 'Optional override for how many following episodes to plan; defaults to parent task max_next.',
+                    },
+                },
+                'required': ['parent_task_id', 'session_id', 'book_key', 'episodes'],
+                'additionalProperties': False,
+            },
+        },
+    },
+    {
+        'type': 'function',
+        'function': {
+            'name': 'cgs_plan_library_doctor_redrive',
+            'description': 'Plan a deterministic redrive payload for a needs_user library-doctor missing-chapters task after cgs_list_book_episodes returns exact episode data.',
+            'parameters': {
+                'type': 'object',
+                'properties': {
+                    'parent_task_id': {
+                        'type': 'string',
+                        'description': 'The needs_user library_doctor parent task_id to map.',
+                    },
+                    'session_id': {
+                        'type': 'string',
+                        'description': 'CGS session_id to include in the planned redrive payload.',
+                    },
+                    'book_key': {
+                        'type': 'string',
+                        'description': 'CGS book_key from cgs_list_book_episodes for the matching remote book.',
+                    },
+                    'episodes': {
+                        'type': 'array',
+                        'items': {
+                            'type': 'object',
+                            'properties': {
+                                'episode_key': {'type': 'string'},
+                                'idx': {},
+                                'name': {'type': 'string'},
+                                'downloaded': {'type': 'boolean'},
+                            },
+                            'required': ['episode_key', 'idx', 'name'],
+                            'additionalProperties': True,
+                        },
+                        'description': 'Episodes returned by cgs_list_book_episodes for the same book_key.',
+                    },
+                    'issue_index': {
+                        'type': 'integer',
+                        'minimum': 0,
+                        'description': 'Which library_doctor plan issue to map; defaults to 0.',
+                    },
+                },
+                'required': ['parent_task_id', 'session_id', 'book_key', 'episodes'],
+                'additionalProperties': False,
+            },
+        },
+    },
+    {
+        'type': 'function',
+        'function': {
+            'name': 'cgs_plan_repair_redrive',
+            'description': 'Plan deterministic retry_other_site or retry_split redrive payloads for a needs_user CGS repair task after exact episode identity is known or preserved by the parent task.',
+            'parameters': {
+                'type': 'object',
+                'properties': {
+                    'parent_task_id': {
+                        'type': 'string',
+                        'description': 'The needs_user parent task_id to plan from.',
+                    },
+                    'session_id': {
+                        'type': 'string',
+                        'description': 'CGS session_id to include in planned redrive payloads.',
+                    },
+                    'action': {
+                        'type': 'string',
+                        'enum': ['retry_other_site', 'retry_split'],
+                        'description': 'retry_other_site plans one alternate-source payload; retry_split plans bounded smaller payloads.',
+                    },
+                    'book_key': {
+                        'type': 'string',
+                        'description': 'CGS book_key from the alternate or confirmed remote book. Required unless retry_split can reuse parent episode_selections or split_groups is provided.',
+                    },
+                    'episodes': {
+                        'type': 'array',
+                        'items': {
+                            'type': 'object',
+                            'properties': {
+                                'episode_key': {'type': 'string'},
+                                'idx': {},
+                                'name': {'type': 'string'},
+                                'downloaded': {'type': 'boolean'},
+                            },
+                            'required': ['episode_key', 'idx', 'name'],
+                            'additionalProperties': True,
+                        },
+                        'description': 'Episodes returned by cgs_list_book_episodes for the selected book_key; required unless split_groups is provided or retry_split can reuse parent episode_selections.',
+                    },
+                    'episode_keys': {
+                        'type': 'array',
+                        'items': {'type': 'string'},
+                        'maxItems': 20,
+                        'description': 'Exact episode keys selected from episodes. For retry_split, may be omitted only when the parent task preserved exact episode_selections. For retry_other_site, may be omitted only when the parent submit_summary has exact episode_titles for deterministic mapping.',
+                    },
+                    'split_groups': {
+                        'type': 'array',
+                        'items': {
+                            'type': 'object',
+                            'properties': {
+                                'book_key': {'type': 'string'},
+                                'episode_keys': {
+                                    'type': 'array',
+                                    'items': {'type': 'string'},
+                                    'maxItems': 5,
+                                },
+                            },
+                            'required': ['book_key', 'episode_keys'],
+                            'additionalProperties': False,
+                        },
+                        'description': 'Explicit bounded groups for retry_split. Each group becomes one redrive payload. If omitted with retry_split, the planner may split the parent task exact episode_selections.',
+                    },
+                    'max_group_size': {
+                        'type': 'integer',
+                        'minimum': 1,
+                        'maximum': 5,
+                        'description': 'Maximum episode count per retry_split payload; defaults to 5.',
+                    },
+                },
+                'required': ['parent_task_id', 'session_id', 'action'],
+                'additionalProperties': False,
+            },
+        },
+    },
+    {
+        'type': 'function',
+        'function': {
+            'name': 'cgs_plan_cross_site_repair',
+            'description': 'Select a high-confidence alternate CGS search candidate for a needs_user retry_other_site/retry_split repair task before listing episodes and planning redrive.',
+            'parameters': {
+                'type': 'object',
+                'properties': {
+                    'parent_task_id': {
+                        'type': 'string',
+                        'description': 'The needs_user parent task_id marked with retry_other_site or retry_split.',
+                    },
+                    'candidates': {
+                        'type': 'array',
+                        'items': {
+                            'type': 'object',
+                            'properties': {
+                                'book_key': {'type': 'string'},
+                                'key': {'type': 'string'},
+                                'name': {'type': 'string'},
+                                'title': {'type': 'string'},
+                                'book': {'type': 'string'},
+                                'site': {},
+                                'source': {},
+                                'artist': {},
+                                'author': {},
+                            },
+                            'additionalProperties': True,
+                        },
+                        'description': 'Raw books array from cgs_search_books / search_result.books for an alternate site or source.',
+                    },
+                    'expected_title': {
+                        'type': 'string',
+                        'description': 'Expected local/original title when the parent task lacks usable book metadata.',
+                    },
+                    'exclude_book_keys': {
+                        'type': 'array',
+                        'items': {'type': 'string'},
+                        'description': 'Optional extra book keys to exclude from selection.',
+                    },
+                    'max_candidates': {
+                        'type': 'integer',
+                        'minimum': 1,
+                        'maximum': 10,
+                        'description': 'Maximum ranked candidates to return; defaults to 5.',
+                    },
+                },
+                'required': ['parent_task_id', 'candidates'],
+                'additionalProperties': False,
+            },
+        },
+    },
+    {
+        'type': 'function',
+        'function': {
+            'name': 'cgs_plan_cross_site_episode_mapping',
+            'description': 'Plan a validated retry_other_site redrive payload by mapping parent episode targets to exact episodes from the selected alternate CGS book. mapping_proposal may come from a small model, but target_episode_key values must exist in episodes.',
+            'parameters': {
+                'type': 'object',
+                'properties': {
+                    'parent_task_id': {
+                        'type': 'string',
+                        'description': 'The needs_user parent task_id marked retry_other_site.',
+                    },
+                    'session_id': {
+                        'type': 'string',
+                        'description': 'CGS session_id to include in the planned redrive payload.',
+                    },
+                    'book_key': {
+                        'type': 'string',
+                        'description': 'Selected alternate CGS book_key from cgs_plan_cross_site_repair.',
+                    },
+                    'episodes': {
+                        'type': 'array',
+                        'items': {
+                            'type': 'object',
+                            'properties': {
+                                'episode_key': {'type': 'string'},
+                                'idx': {},
+                                'name': {'type': 'string'},
+                                'downloaded': {'type': 'boolean'},
+                            },
+                            'required': ['episode_key', 'idx', 'name'],
+                            'additionalProperties': True,
+                        },
+                        'description': 'Episodes returned by cgs_list_book_episodes for the selected alternate book_key.',
+                    },
+                    'mapping_proposal': {
+                        'type': 'array',
+                        'maxItems': 20,
+                        'items': {
+                            'type': 'object',
+                            'properties': {
+                                'source_episode_key': {
+                                    'type': 'string',
+                                    'description': 'Original parent episode key when available.',
+                                },
+                                'source_episode_title': {
+                                    'type': 'string',
+                                    'description': 'Original parent episode title when available.',
+                                },
+                                'target_episode_key': {
+                                    'type': 'string',
+                                    'description': 'Episode key from the alternate book episodes list.',
+                                },
+                                'confidence': {
+                                    'type': 'number',
+                                    'minimum': 0,
+                                    'maximum': 1,
+                                    'description': 'Proposal confidence; values below 0.85 are rejected.',
+                                },
+                                'reason': {
+                                    'type': 'string',
+                                    'description': 'Short evidence label, for example exact_number or title_match.',
+                                },
+                            },
+                            'required': ['target_episode_key', 'confidence'],
+                            'additionalProperties': False,
+                        },
+                        'description': 'Optional structured mapping proposal. Omit only when parent episode_titles are enough for deterministic mapping.',
+                    },
+                },
+                'required': ['parent_task_id', 'session_id', 'book_key', 'episodes'],
+                'additionalProperties': False,
+            },
+        },
+    },
+)
 
 
 class OpenAiToolSet:
@@ -36,6 +607,14 @@ class OpenAiToolSet:
 
     def all(self) -> list[dict[str, Any]]:
         return list(self._tools) if isinstance(self._tools, list) else []
+
+    def with_backend_owned(self) -> 'OpenAiToolSet':
+        tools = self.all()
+        names = self.names()
+        for tool in BACKEND_OWNED_OPENAI_TOOLS:
+            if self.name(tool) not in names:
+                tools.append(tool)
+        return OpenAiToolSet(tools)
 
     def name(self, tool: Any) -> str:
         if not isinstance(tool, dict):
@@ -230,11 +809,11 @@ class McpToolCatalogLoader:
         self._hidden_tool_names = hidden_tool_names
 
     async def load(self) -> McpToolCatalog:
-        tool_set = await McpToolInventory(
+        tool_set = (await McpToolInventory(
             self._client,
             self._endpoint_base_url,
             self._required_tool_names,
-        ).load()
+        ).load()).with_backend_owned()
         tool_names = tool_set.names()
         cached_sites = await CachedSitesContextLoader(
             self._client,

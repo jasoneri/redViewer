@@ -386,6 +386,17 @@ export function cacheLabel(item?: CachedItem): string {
   return '已缓存'
 }
 
+/**
+ * Whether a chapter still needs downloading.
+ *
+ * A `partial` row counts as *not cached*: since the queue became cancellable, "partial" is a
+ * normal outcome of clearing the queue, not only of a network failure. Treating it as cached made
+ * "缓存全集" skip exactly the chapters the user had just cancelled.
+ */
+export function needsCaching(item?: CachedItem): boolean {
+  return !item || item.status !== 'cached'
+}
+
 export function seriesCacheLabel(book: ShelfBook, cachedById: Map<string, CachedItem>): string {
   const count = book.episodes.filter((episode) => cachedById.has(episode.id)).length
   return count ? `${count}/${book.episode_count}` : '缓存'

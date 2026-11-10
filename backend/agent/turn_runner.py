@@ -120,6 +120,8 @@ class AgentTurnContext:
         self._last_submit_summary = submit_summary
         if accepted:
             self._last_submit_accepted = True
+            if submit_summary.get('task_id'):
+                return
             self._monitor_handoff = CgsMonitorHandoff(
                 messages=self._messages,
                 submit_summary=submit_summary,

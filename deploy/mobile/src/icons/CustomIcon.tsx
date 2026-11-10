@@ -3,6 +3,7 @@ type CustomIconName =
   | 'arrowsHorizontal'
   | 'arrowsVertical'
   | 'bookList'
+  | 'bottomToTop'
   | 'cacheAdd'
   | 'cacheDownload'
   | 'cacheClean'
@@ -48,6 +49,7 @@ export function CustomIcon({ name, ...props }: CustomIconProps) {
   if (name === 'arrowsHorizontal') return <ArrowsHorizontalIcon {...props} />
   if (name === 'arrowsVertical') return <ArrowsVerticalIcon {...props} />
   if (name === 'bookList') return <BookListIcon {...props} />
+  if (name === 'bottomToTop') return <BottomToTopIcon {...props} />
   if (name === 'cacheAdd') return <CacheAddIcon {...props} />
   if (name === 'cacheDownload') return <CacheDownloadIcon {...props} />
   if (name === 'cacheClean') return <CacheCleanIcon {...props} />
@@ -128,6 +130,15 @@ function BookListIcon({ className, size = 16 }: IconSvgProps) {
         d="M20 4H4a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h16a1 1 0 0 0 1-1V5a1 1 0 0 0-1-1M4 2a3 3 0 0 0-3 3v14a3 3 0 0 0 3 3h16a3 3 0 0 0 3-3V5a3 3 0 0 0-3-3zm2 5h2v2H6zm5 0a1 1 0 1 0 0 2h6a1 1 0 1 0 0-2zm-3 4H6v2h2zm2 1a1 1 0 0 1 1-1h6a1 1 0 1 1 0 2h-6a1 1 0 0 1-1-1m-2 3H6v2h2zm2 1a1 1 0 0 1 1-1h6a1 1 0 1 1 0 2h-6a1 1 0 0 1-1-1"
         clipRule="evenodd"
       />
+    </svg>
+  )
+}
+
+function BottomToTopIcon({ className, size = 16 }: IconSvgProps) {
+  return (
+    <svg className={className} xmlns="http://www.w3.org/2000/svg" width={size} height={size} viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+      <path d="M0 0h24v24H0z" fill="none" />
+      <path fill="none" stroke="currentColor" strokeWidth="2" d="m18 17l-6-6l-6 6M7 6h10" />
     </svg>
   )
 }

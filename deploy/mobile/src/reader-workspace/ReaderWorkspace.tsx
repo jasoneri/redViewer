@@ -91,18 +91,20 @@ function ReaderTopbar({
 }: ReaderTopbarProps) {
   return (
     <div className="reader-topbar">
-      <button className="reader-icon" onClick={onBack} aria-label="返回">
-        <ArrowLeft size={19} />
-      </button>
+      <div className="reader-top-group reader-top-group-left">
+        <button className="reader-icon" onClick={onBack} aria-label="返回">
+          <ArrowLeft size={19} />
+        </button>
+        <button className="reader-icon" onClick={() => openReaderNeighbor(-1)} aria-label="上一章">
+          <ChevronsLeft size={18} />
+        </button>
+      </div>
       <div className="reader-top-title">
         {bookSource && <p className="reader-book-source">{bookSource}</p>}
         <strong>{bookTitle}</strong>
         {chapterTitle && <span>{chapterTitle}</span>}
       </div>
-      <div className="reader-top-actions">
-        <button className="reader-icon" onClick={() => openReaderNeighbor(-1)} aria-label="上一章">
-          <ChevronsLeft size={18} />
-        </button>
+      <div className="reader-top-group reader-top-group-right">
         <button className="reader-icon" onClick={() => openReaderNeighbor(1)} aria-label="下一章">
           <ChevronsRight size={18} />
         </button>

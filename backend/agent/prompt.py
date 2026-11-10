@@ -137,12 +137,15 @@ class PromptMessageBuilder:
     book_context: BookContext | None = None
     preference_context: CgsMcpPreferencePromptContext | None = None
     attached_book_list: list[AttachedBookContext] | None = None
+    supervisor_mode: bool = False
 
     def build(self) -> list[dict[str, Any]]:
         messages: list[dict[str, Any]] = [
             prompt_system_message('system.md'),
             {'role': 'user', 'content': self.prompt},
         ]
+        if self.supervisor_mode:
+            messages.insert(1, prompt_system_message('supervisor_mode.md'))
         if self.attached_book_list and len(self.attached_book_list) > 1:
             messages.insert(1, AttachedBookListPrompt(self.attached_book_list).message())
         elif self.book_context is not None:

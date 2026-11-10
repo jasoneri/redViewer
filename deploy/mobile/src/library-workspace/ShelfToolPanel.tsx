@@ -1,7 +1,45 @@
 import { ArrowDownNarrowWide, ArrowDownWideNarrow, Eraser, Filter, FolderOpen, Search, Tags, X } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import type { CSSProperties } from 'react'
 import { CustomIcon } from '../icons/CustomIcon'
 import type { SortMode } from './libraryCore'
 import type { ShelfWorkspaceActions, ShelfWorkspaceView } from './LibraryWorkspace'
+
+type ToolPanelViewport = { keyboardInset: number; visibleHeight: number }
+
+function readToolPanelViewport(): ToolPanelViewport {
+  if (typeof window === 'undefined') return { keyboardInset: 0, visibleHeight: 812 }
+  const layoutHeight = window.innerHeight || 812
+  const viewport = window.visualViewport
+  const visibleHeight = viewport ? viewport.height : layoutHeight
+  // 软键盘盖住 layout viewport 底部的高度。adjustResize 模式下 innerHeight 与
+  // visualViewport.height 同步缩小，差值自然为 0：fixed 面板已随视口上移，无需再抬。
+  const keyboardInset = Math.max(0, Math.round(layoutHeight - visibleHeight - (viewport?.offsetTop ?? 0)))
+  return { keyboardInset, visibleHeight: Math.round(visibleHeight) }
+}
+
+/** 输入法弹出时把 fixed 工具面板抬到键盘上方，并给出可用的可视高度。 */
+function useToolPanelViewport(): ToolPanelViewport {
+  const [metrics, setMetrics] = useState<ToolPanelViewport>(readToolPanelViewport)
+  useEffect(() => {
+    const sync = () => {
+      const next = readToolPanelViewport()
+      setMetrics((prev) =>
+        prev.keyboardInset === next.keyboardInset && prev.visibleHeight === next.visibleHeight ? prev : next,
+      )
+    }
+    sync()
+    window.addEventListener('resize', sync)
+    window.visualViewport?.addEventListener('resize', sync)
+    window.visualViewport?.addEventListener('scroll', sync)
+    return () => {
+      window.removeEventListener('resize', sync)
+      window.visualViewport?.removeEventListener('resize', sync)
+      window.visualViewport?.removeEventListener('scroll', sync)
+    }
+  }, [])
+  return metrics
+}
 
 export function ShelfToolPanel({
   shelfView,
@@ -10,10 +48,15 @@ export function ShelfToolPanel({
   shelfView: ShelfWorkspaceView
   shelfActions: ShelfWorkspaceActions
 }) {
+  const { keyboardInset, visibleHeight } = useToolPanelViewport()
+  const panelStyle = {
+    '--tool-panel-keyboard-inset': `${keyboardInset}px`,
+    '--tool-panel-visible-height': `${visibleHeight}px`,
+  } as CSSProperties
   return (
     <>
       <button className="tool-scrim" onClick={shelfActions.closeToolPanel} aria-label="关闭工具面板" />
-      <section className={`tool-panel floating-tool-panel ${shelfView.activeToolPanel === 'filter' ? 'filter-panel' : 'sort-panel'}`} aria-label={shelfView.activeToolPanel === 'filter' ? '筛选' : '排序'}>
+      <section className={`tool-panel floating-tool-panel ${shelfView.activeToolPanel === 'filter' ? 'filter-panel' : 'sort-panel'}`} style={panelStyle} aria-label={shelfView.activeToolPanel === 'filter' ? '筛选' : '排序'}>
         {shelfView.activeToolPanel === 'filter' && (
           <div className="tool-panel-head">
             <div className="filter-head-left">

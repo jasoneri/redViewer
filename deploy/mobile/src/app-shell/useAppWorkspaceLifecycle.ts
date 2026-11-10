@@ -3,9 +3,11 @@ import type { AppState } from './useAppState'
 import type { useMobileAppShellControllerModel } from './useAppShellController'
 import {
   APP_VERSION_FALLBACK,
-  downloadAuthorAvatarToLocalStorage,
-  warmSkinBundle,
-  readStoredSkinAssets,
+  downloadAuthorAvatar,
+  mergeSkinAssets,
+  readCachedSkinAssets,
+  readStoredAuthorAvatar,
+  refreshSkinAssets,
   queryParam,
   type SkinAssets,
 } from './appMeta'
@@ -42,7 +44,7 @@ import type { EdgeAction } from '../library-workspace/EdgeTools'
 import type { useMobileShelfModel } from '../library-workspace/useMobileShelfModel'
 import type { useMobileReaderRuntimeModel } from '../reader-workspace/useReaderRuntime'
 
-type View = 'library' | 'downloads' | 'reader' | 'acquire'
+type View = 'library' | 'downloads' | 'reader' | 'acquire' | 'webdav'
 
 type AppWorkspaceLifecycleDeps = {
   activeItem: ReaderItem | null
@@ -120,31 +122,58 @@ type AppWorkspaceLifecycleDeps = {
 
 export function useAppWorkspaceLifecycle(deps: AppWorkspaceLifecycleDeps) {
   useEffect(() => {
-    if (deps.authorAvatarSrc) return
     let cancelled = false
-    void deps.downloadAuthorAvatar(deps.backendUrl)
-      .then((avatar) => {
-        if (!cancelled) deps.setAuthorAvatarSrc(avatar)
-      })
-      .catch(() => {
-        if (!cancelled) deps.setAuthorAvatarSrc('')
-      })
+
+    void (async () => {
+      // Cache first: the avatar is a remote image, so a LAN-only launch must paint the
+      // stored bytes without touching the network.
+      try {
+        const cached = await readStoredAuthorAvatar()
+        if (!cancelled && cached) deps.setAuthorAvatarSrc(cached)
+      } catch (error) {
+        console.warn('[avatar] 本地头像缓存读取失败', error)
+      }
+
+      // Then refresh. A failure here keeps the cached avatar instead of clearing it.
+      try {
+        const avatar = await deps.downloadAuthorAvatar(deps.backendUrl)
+        if (!cancelled && avatar) deps.setAuthorAvatarSrc(avatar)
+      } catch (error) {
+        console.warn('[avatar] 作者头像刷新失败，保留本地缓存', error)
+      }
+    })()
+
     return () => {
       cancelled = true
     }
-  }, [deps.authorAvatarSrc, deps.backendUrl])
+  }, [deps.backendUrl])
 
   useEffect(() => {
     let cancelled = false
-    const cached = readStoredSkinAssets(deps.selectedSkin)
-    if (cached) deps.setSkinAssets(cached)
 
-    void warmSkinBundle(deps.selectedSkin).then((bundle) => {
-      if (!cancelled) {
-        const assets = bundle[deps.selectedSkin]
-        if (assets) deps.setSkinAssets(assets)
+    void (async () => {
+      // Paint the cached bytes first. This is the LAN-only path: it resolves without any
+      // network call, so the skin, toast icons, and RV Agent cards are correct on the first
+      // frame instead of staying blank until a stalled CDN fetch times out.
+      try {
+        const cached = await readCachedSkinAssets(deps.selectedSkin)
+        if (cancelled) return
+        if (cached) deps.setSkinAssets((prev) => mergeSkinAssets(prev, cached))
+      } catch (error) {
+        // Hydration is best-effort; never let it abort the refresh below.
+        console.warn('[skin] 本地皮肤缓存读取失败', error)
       }
-    })
+
+      try {
+        const refreshed = await refreshSkinAssets(deps.selectedSkin)
+        if (cancelled) return
+        // Merged, not replaced: a partial result (one slot unreadable, one CDN fetch failed)
+        // must not blank slots the UI already painted.
+        if (refreshed) deps.setSkinAssets((prev) => mergeSkinAssets(prev, refreshed))
+      } catch (error) {
+        console.warn('[skin] 皮肤资源刷新失败', error)
+      }
+    })()
 
     return () => {
       cancelled = true
@@ -575,7 +604,7 @@ export function useMobileWorkspaceLifecycleModel(appState: AppState, deps: Mobil
     scrollProgressTimerRef,
     checkBackend: deps.appShellController.checkBackend,
     clearReaderPageFlip: deps.readerRuntime.clearReaderPageFlip,
-    downloadAuthorAvatar: downloadAuthorAvatarToLocalStorage,
+    downloadAuthorAvatar,
     loadManifest: deps.shelfModel.loadManifest,
     refreshCache: deps.appShellController.refreshCache,
     refreshCacheSummary: deps.appShellController.refreshCacheSummary,

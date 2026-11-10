@@ -11,6 +11,7 @@ import {
   isMissingMobileContract,
   legacyItemId,
   mergeLibraryMeta,
+  needsCaching,
   MULTI_CHECK_PRIMARY_BATCH_ACTIONS,
   type MultiCheckBatchAction,
   type SortMode,
@@ -21,6 +22,7 @@ import {
   type LibraryItem,
   type Manifest,
   type ShelfBook,
+  abortError,
   apiGet,
   apiPost,
   buildUrl,
@@ -30,8 +32,9 @@ import {
   getCachedPages,
   loadProgress,
 } from '../mobileStore'
+import { enqueue } from '../offline-cache/cacheQueue'
 
-type View = 'library' | 'downloads' | 'reader' | 'acquire'
+type View = 'library' | 'downloads' | 'reader' | 'acquire' | 'webdav'
 type ShelfSource = 'library' | 'downloads'
 type BookHandle = 'save' | 'remove' | 'del'
 type ShowToast = (tone: 'ok' | 'warn' | 'error', text: string) => void
@@ -76,7 +79,6 @@ type LibraryReaderActionsDeps = {
   stopReaderAutoScroll: () => void
   setActiveItem: Dispatch<SetStateAction<ReaderItem | null>>
   setBusy: Dispatch<SetStateAction<string>>
-  setCacheProgress: Dispatch<SetStateAction<Record<string, string>>>
   setEpisodePage: Dispatch<SetStateAction<number>>
   setPageIndex: Dispatch<SetStateAction<number>>
   setMultiCheckMode: Dispatch<SetStateAction<boolean>>
@@ -163,17 +165,21 @@ export function useLibraryReaderActions(deps: LibraryReaderActionsDeps) {
     }
   }
 
-  async function loadManifest(item: LibraryItem): Promise<Manifest> {
+  async function loadManifest(item: LibraryItem, signal?: AbortSignal): Promise<Manifest> {
     try {
       return await apiGet<Manifest>(
         deps.backendUrl,
         `/mobile/manifest?book=${encodeURIComponent(item.book)}&ep=${encodeURIComponent(item.ep || '')}`,
+        {},
+        signal,
       )
     } catch (error) {
       if (!isMissingMobileContract(error)) throw error
       const pages = await apiGet<string[]>(
         deps.backendUrl,
         `/comic/${encodeURIComponent(item.book)}?ep=${encodeURIComponent(item.ep || '')}`,
+        {},
+        signal,
       )
       return {
         ...item,
@@ -185,49 +191,73 @@ export function useLibraryReaderActions(deps: LibraryReaderActionsDeps) {
     }
   }
 
-  async function fetchAndCache(item: LibraryItem) {
-    const manifest = await loadManifest(item)
+  /**
+   * Run one chapter's download on behalf of the queue.
+   *
+   * The library item is resolved from the closure's map rather than re-derived from the task:
+   * meta merging needs the shelf row, and the task only carries identity.
+   */
+  async function fetchAndCache(
+    item: LibraryItem,
+    signal: AbortSignal,
+    onProgress: (done: number, total: number) => void,
+  ) {
+    // The manifest request honours the signal too: without it a cancel left one request running
+    // to completion and widened the window in which a re-enqueue could race the old task.
+    const manifest = await loadManifest(item, signal)
+    if (signal.aborted) throw abortError()
     const mergedManifest: Manifest = {
       ...manifest,
       meta: mergeLibraryMeta(manifest.meta, item.meta, manifest.page_count),
     }
-    return cacheManifest(deps.backendUrl, mergedManifest, (done, total) => {
-      deps.setCacheProgress((state) => ({ ...state, [item.id]: `${done}/${total}` }))
-    })
+    return cacheManifest(deps.backendUrl, mergedManifest, onProgress, signal)
   }
 
-  async function cacheItem(item: LibraryItem) {
-    deps.setBusy(`cache:${item.id}`)
-    try {
-      await fetchAndCache(item)
-      await deps.refreshCache()
-      deps.show('ok', '已缓存')
-    } catch (error) {
-      deps.show('error', error instanceof Error ? error.message : '缓存失败')
-    } finally {
-      deps.setBusy('')
+  /**
+   * Hand chapters to the background queue and return immediately.
+   *
+   * Nothing here awaits a page: the caller's click is done. The queue reports progress
+   * through its own subscription and calls the drain hook below exactly once per batch.
+   */
+  function enqueueCacheBatch(items: LibraryItem[]) {
+    // A selection whose chapters are all cached resolves to an empty batch. Saying "already in
+    // the queue" here would be false — nothing was queued, and the queue may be empty.
+    if (!items.length) {
+      deps.show('ok', '已全部缓存')
+      return
     }
+    const itemById = new Map(items.map((item) => [item.id, item]))
+    const result = enqueue(
+      items.map((item) => ({ id: item.id, book: item.book, ep: item.ep, title: item.title })),
+      async (task, signal, onProgress) => {
+        const item = itemById.get(task.id)
+        if (!item) throw new Error(`缓存任务缺少书目：${task.title || task.id}`)
+        await fetchAndCache(item, signal, onProgress)
+      },
+    )
+    if (!result.added) {
+      deps.show('ok', '已在缓存队列中')
+      return
+    }
+    deps.show(
+      'ok',
+      result.skipped ? `已加入缓存队列 ${result.added} 章，${result.skipped} 章已在队列` : `已加入缓存队列 ${result.added} 章`,
+    )
   }
 
-  async function cacheSeries(book: ShelfBook) {
-    const targets = book.episodes.filter((item) => !deps.cachedById.has(item.id))
+  // Not `async`: these hand off to the queue and return, so a promise would be a lie about work
+  // that is still pending. Callers already use `void`.
+  function cacheItem(item: LibraryItem) {
+    enqueueCacheBatch([item])
+  }
+
+  function cacheSeries(book: ShelfBook) {
+    const targets = book.episodes.filter((item) => needsCaching(deps.cachedById.get(item.id)))
     if (!targets.length) {
       deps.show('ok', '已全部缓存')
       return
     }
-    deps.setBusy(`series:${book.id}`)
-    try {
-      for (let index = 0; index < targets.length; index += 1) {
-        deps.setCacheProgress((state) => ({ ...state, [book.id]: `${index + 1}/${targets.length}` }))
-        await fetchAndCache(targets[index])
-      }
-      await deps.refreshCache()
-      deps.show('ok', '系列缓存完成')
-    } catch (error) {
-      deps.show('error', error instanceof Error ? error.message : '系列缓存失败')
-    } finally {
-      deps.setBusy('')
-    }
+    enqueueCacheBatch(targets)
   }
 
   const multiCheckDragRef = useRef<MultiCheckFloatDragState | null>(null)
@@ -246,43 +276,42 @@ export function useLibraryReaderActions(deps: LibraryReaderActionsDeps) {
       await deps.addAttachedBooksFromShelf(books)
       return
     }
-    // if (action === 'cacheAdd' && deps.connection !== 'online') { // 没有不在线的场景
+    // Cache downloads go to the queue, so the float stays interactive and the selection is
+    // cleared right away — there is no per-book result to report here; the drain does that.
+    if (action === 'cacheAdd') {
+      // `needsCaching`, not `cachedById.has`: a cancelled chapter leaves a `partial` row, and
+      // since the queue is cancellable that is a normal outcome rather than a rare failure.
+      // `has` would drop exactly those chapters from the batch and then report "queued 0".
+      enqueueCacheBatch(books.flatMap((book) => (
+        book.kind === 'series'
+          ? book.episodes.filter((episode) => needsCaching(deps.cachedById.get(episode.id)))
+          : needsCaching(deps.cachedById.get(book.id)) ? [book] : []
+      )))
+      deps.setMultiCheckedIds([])
+      return
+    }
+    // Save / remove / delete are single request round-trips: they keep the request-level
+    // `busy` lock and the per-batch summary, which is still the cheapest truthful feedback.
     deps.setBusy('multi-check')
     let ok = 0
     let fail = 0
     try {
       for (const book of books) {
-        deps.setCacheProgress((state) => ({ ...state, 'multi-check': `${ok + fail + 1}/${books.length}` }))
         try {
-          if (action === 'cacheAdd') {
-            if (book.kind === 'series') {
-              const targets = book.episodes.filter((episode) => !deps.cachedById.has(episode.id))
-              for (const episode of targets) await fetchAndCache(episode)
-            } else {
-              await fetchAndCache(book)
-            }
-          } else {
-            const handle: BookHandle = action === 'save' ? 'save' : deps.deleteHardMode ? 'del' : 'remove'
-            await applyShelfBookHandle(book, handle)
-          }
+          const handle: BookHandle = action === 'save' ? 'save' : deps.deleteHardMode ? 'del' : 'remove'
+          await applyShelfBookHandle(book, handle)
           ok += 1
         } catch (error) {
           console.error(error)
           fail += 1
         }
       }
-      if (action === 'cacheAdd') await deps.refreshCache()
-      else await deps.refreshLibrary(deps.backendUrl, deps.sort, false, false)
-      const label = action === 'cacheAdd' ? '缓存' : action === 'save' ? '保留' : deps.deleteHardMode ? '删除' : '移除'
+      await deps.refreshLibrary(deps.backendUrl, deps.sort, false, false)
+      const label = action === 'save' ? '保留' : deps.deleteHardMode ? '删除' : '移除'
       deps.show(fail ? 'warn' : 'ok', fail ? `${label}成功 ${ok}，失败 ${fail}` : `已${label} ${ok} 项`)
     } catch (error) {
       deps.show('error', error instanceof Error ? error.message : '刷新失败')
     } finally {
-      deps.setCacheProgress((state) => {
-        const next = { ...state }
-        delete next['multi-check']
-        return next
-      })
       deps.setMultiCheckedIds([])
       deps.setBusy('')
     }

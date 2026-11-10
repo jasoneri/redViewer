@@ -1,19 +1,24 @@
 import type { Dispatch, SetStateAction } from 'react'
 import type { EdgeAction } from './EdgeTools'
-import { ensureMeta, type SortMode } from './libraryCore'
+import { coverUrl, ensureMeta, type SortMode } from './libraryCore'
 import { createCgsMcpSessionId, cgsMcpSearchBookPreferenceKind, mergeCgsAttachedBookList } from '../acquire-workspace/acquireCore'
 import type { CgsAttachedBook, CgsSearchCandidate, CgsSearchBookInfo } from '../acquire-workspace/acquireTypes'
-import type { ShelfBook } from '../mobileStore'
+import type { CgsBook, ShelfBook } from '../mobileStore'
 import { apiPost, buildUrl } from '../mobileStore'
 import { rootSecretHeaders } from '../app-shell/useAppShellController'
+import { WEBDAV_ENTRY_ENABLED } from '../app-shell/appMeta'
 
-type View = 'library' | 'downloads' | 'reader' | 'acquire'
+type View = 'library' | 'downloads' | 'reader' | 'acquire' | 'webdav'
 type ShelfSource = 'library' | 'downloads'
 type ShowToast = (tone: 'ok' | 'warn' | 'error', text: string) => void
 type StatusInfo = {
   path_configured?: boolean
   ero?: boolean | number
   mobile_contract?: boolean
+}
+
+function preferredCgsSearchCandidate(candidates: CgsSearchCandidate[]): CgsSearchCandidate | undefined {
+  return candidates.find((candidate) => candidate.key === 'title') || candidates[0]
 }
 
 type LibraryWorkspaceControllerDeps = {
@@ -44,8 +49,11 @@ type LibraryWorkspaceControllerDeps = {
   setBusy: Dispatch<SetStateAction<string>>
   setCgsAttachedBookList: Dispatch<SetStateAction<CgsAttachedBook[]>>
   setCgsPendingAttachBookId: Dispatch<SetStateAction<string | null>>
+  setCgsBooks: Dispatch<SetStateAction<CgsBook[]>>
   setCgsSearchBookInfo: Dispatch<SetStateAction<CgsSearchBookInfo | null>>
   setCgsSessionId: Dispatch<SetStateAction<string>>
+  setSubscribeBookInfo: Dispatch<SetStateAction<CgsSearchBookInfo | null>>
+  setSubscribeSheetOpen: Dispatch<SetStateAction<boolean>>
   setDeleteHardMode: Dispatch<SetStateAction<boolean>>
   setDoujinTagPanel: Dispatch<SetStateAction<{
     bookId: string
@@ -257,8 +265,9 @@ export function useLibraryWorkspaceController(deps: LibraryWorkspaceControllerDe
       openToolPanel(action)
       return
     }
-    if (action === 'refresh' && deps.activeSourceIsOffline) void deps.refreshCache()
-    if (action === 'refresh' && !deps.activeSourceIsOffline && deps.busy !== 'library') void deps.refreshLibrary()
+    // 下拉手势复用同一个槽函数：把 refresh 的 Promise 透出去，指示器才知道何时结束。
+    if (action === 'refresh' && deps.activeSourceIsOffline) return deps.refreshCache()
+    if (action === 'refresh' && !deps.activeSourceIsOffline && deps.busy !== 'library') return deps.refreshLibrary()
     if (action === 'delete-mode') toggleDeleteMode()
     if (action === 'doujin') void switchDoujinMode()
     if (action === 'multi-check') {
@@ -277,6 +286,9 @@ export function useLibraryWorkspaceController(deps: LibraryWorkspaceControllerDe
 
   function openTab(next: View) {
     exitMultiCheck()
+    // 「接收」入口关闭时在这里封死：openTab 是抽屉/边缘菜单/书架跳转的唯一出口，
+    // 守卫放在这一处，调用方不必各自记得过滤。功能代码保留，见 WEBDAV_ENTRY_ENABLED。
+    if (next === 'webdav' && !WEBDAV_ENTRY_ENABLED) return
     if (next === 'acquire') {
       void openAcquireTab()
       return
@@ -319,6 +331,8 @@ export function useLibraryWorkspaceController(deps: LibraryWorkspaceControllerDe
       artist: meta.artist,
       source: meta.source,
       tags: meta.tags,
+      cover_url: coverUrl(deps.backendUrl, book.first_img, deps.activeSourceIsOffline ? 'offline_cache_only' : 'online') || null,
+      episode_count: book.kind === 'series' ? book.episode_count : null,
       btype: meta.btype,
       category: null,
       type: null,
@@ -403,6 +417,21 @@ export function useLibraryWorkspaceController(deps: LibraryWorkspaceControllerDe
     openTab('acquire')
   }
 
+  async function openSubscribeSheetFromBook(book: ShelfBook) {
+    const bookInfo = buildCgsSearchBookInfo(book)
+    const defaultCandidate = preferredCgsSearchCandidate(bookInfo.candidates)
+    if (!defaultCandidate) {
+      deps.show('warn', '该作品无可搜索信息')
+      return
+    }
+    deps.setSubscribeBookInfo(bookInfo)
+    deps.setCgsSearchBookInfo(bookInfo)
+    deps.setCgsBooks([])
+    deps.setKeyword(defaultCandidate.value)
+    deps.setSubscribeSheetOpen(true)
+    await openTab('acquire')
+  }
+
   return {
     applyDoujinTagFilter,
     applyFilterDraft,
@@ -414,6 +443,7 @@ export function useLibraryWorkspaceController(deps: LibraryWorkspaceControllerDe
     closeEdgeMenu,
     addAttachedBooksFromShelf,
     openCgsSearchFromBook,
+    openSubscribeSheetFromBook,
     openCgsTagPanel,
     openDrawerTab,
     openDoujinTagPanel,

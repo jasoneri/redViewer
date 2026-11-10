@@ -23,6 +23,7 @@ import {
   normalizeBackendUrl,
   syncPendingProgress,
 } from '../mobileStore'
+import { cancelAll, getSnapshot } from '../offline-cache/cacheQueue'
 
 export type AppShellStatusInfo = {
   path_configured?: boolean
@@ -394,6 +395,30 @@ export function useAppShellController(deps: AppShellControllerDeps) {
     return rows
   }
 
+  /**
+   * Refresh everything a finished cache batch makes stale, once.
+   *
+   * The queue calls this per drained batch instead of per chapter: the shelf's offline
+   * counts and the storage summary both derive from `cached`, so a single refresh is both
+   * cheaper and more correct than N partial ones.
+   */
+  async function refreshAfterCacheDrain() {
+    await refreshCache()
+    await refreshCacheSummary()
+  }
+
+  /** Drop the queue and report it. A partly written chapter stays `partial` (see cacheQueue). */
+  function clearCacheQueue() {
+    const queued = getSnapshot().tasks.length
+    cancelAll()
+    if (!queued) {
+      deps.show('ok', '缓存队列为空')
+      return
+    }
+    deps.show('ok', '已清空缓存队列')
+    void refreshAfterCacheDrain()
+  }
+
   async function cleanupInvalidCache() {
     deps.setStorageBusy('cleanup-invalid-cache')
     try {
@@ -737,12 +762,14 @@ export function useAppShellController(deps: AppShellControllerDeps) {
     changeFilesystemExpandedKeys,
     checkBackend,
     clearCache,
+    clearCacheQueue,
     cleanupInvalidCache,
     clearBackendDraft,
     discoverBackend,
     handleBooksPathChange,
     loadFilesystemNode,
     moveBackendCaretToEnd,
+    refreshAfterCacheDrain,
     refreshCache,
     refreshCacheSummary,
     refreshComicConfig,

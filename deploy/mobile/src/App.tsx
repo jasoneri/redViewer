@@ -5,12 +5,14 @@ import { LocksModal } from './app-shell/LocksModal'
 import { CustomSettingsModal } from './app-shell/CustomSettingsModal'
 import { useAppState } from './app-shell/useAppState'
 import { useMobileAppModel, type ToastTone } from './app-shell/useMobileAppModel'
+import { useDraggableRail } from './app-shell/useDraggableRail'
 import { MENU_LOGO_SRC } from './app-shell/appMeta'
-import { toastStyleVars, getSkinToastIconSrc } from './app-shell/skinToast'
+import { toastStyleVars, getSkinToastIconSrc, getToastFallbackIconSrc } from './app-shell/skinToast'
 import { AcquireWorkspace } from './acquire-workspace/AcquireWorkspace'
 import { DetailWorkspace } from './detail-workspace/DetailWorkspace'
 import { LibraryWorkspace } from './library-workspace/LibraryWorkspace'
 import { ReaderWorkspace } from './reader-workspace/ReaderWorkspace'
+import { WebdavWorkspace } from './webdav-workspace/WebdavWorkspace'
 import type { SkinAssets } from './app-shell/appMeta'
 
 function MicroHeader({
@@ -35,12 +37,16 @@ function MicroHeader({
   const [showEffect, setShowEffect] = useState(false)
   const pendingOpenTimerRef = useRef<number | null>(null)
   const menuStyle = { '--menu-visible-ratio': menuVisiblePercent / 100 } as CSSProperties
+  // RVUX005：纵向拖动 + 位置记忆；拖动与点击由 hook 用 ref 区分，避免手势误触。
+  const { topOffset, isDragging, onPointerDown: onStripPointerDown, consumeClickIfDragged } = useDraggableRail()
+  const menuStripStyle = {
+    ...menuStyle,
+    '--menu-strip-top-offset': `${topOffset}px`,
+  } as CSSProperties
 
   useEffect(() => {
     return () => {
-      if (pendingOpenTimerRef.current === null) return
-      window.clearTimeout(pendingOpenTimerRef.current)
-      pendingOpenTimerRef.current = null
+      if (pendingOpenTimerRef.current !== null) window.clearTimeout(pendingOpenTimerRef.current)
     }
   }, [])
 
@@ -53,13 +59,13 @@ function MicroHeader({
     setShowEffect(false)
   }, [drawerOpen])
 
-  const handleMenuClick = () => {
+  const triggerOpenDrawer = () => {
     if (drawerOpen) return
     if (pendingOpenTimerRef.current !== null) {
       window.clearTimeout(pendingOpenTimerRef.current)
       pendingOpenTimerRef.current = null
     }
-    if (menuEffectSrc && !drawerOpen) {
+    if (menuEffectSrc) {
       setShowEffect(true)
       pendingOpenTimerRef.current = window.setTimeout(() => {
         pendingOpenTimerRef.current = null
@@ -71,19 +77,27 @@ function MicroHeader({
     }
   }
 
+  const handleMenuClick = () => {
+    // 单击一律开抽屉；只有拖动手势产生的 click 会被 hook 吞掉。
+    if (drawerOpen || consumeClickIfDragged()) return
+    triggerOpenDrawer()
+  }
+
   return (
     <>
       <button
-        className={`micro-menu-strip ${showEffect ? 'effect-active' : ''}`}
-        style={menuStyle}
+        className={`micro-menu-strip ${showEffect ? 'effect-active' : ''}${isDragging ? ' is-dragging' : ''}`}
+        style={menuStripStyle}
+        onPointerDown={onStripPointerDown}
         onClick={handleMenuClick}
         aria-hidden={drawerOpen}
         aria-label="打开菜单"
         tabIndex={drawerOpen ? -1 : 0}
       >
-        <img className="menu-img" src={menuImgSrc} alt="" />
+        {/* 禁原生图片拖拽：否则 pointermove 会被浏览器 pointercancel 打断，纵拖失效。 */}
+        <img className="menu-img" src={menuImgSrc} alt="" draggable={false} />
         {menuEffectSrc && showEffect && (
-          <img className="menu-effect" src={menuEffectSrc} alt="" />
+          <img className="menu-effect" src={menuEffectSrc} alt="" draggable={false} />
         )}
       </button>
       <header className="micro-header">
@@ -107,7 +121,7 @@ function ToastViewport({
 }) {
   if (!toast) return null
 
-  const iconSrc = getSkinToastIconSrc(toast.tone, skinAssets)
+  const iconSrc = getSkinToastIconSrc(toast.tone, skinAssets) || getToastFallbackIconSrc(toast.tone)
   const styleVars = toastStyleVars(toast.text)
 
   return (
@@ -149,11 +163,15 @@ export function App() {
     shelfWorkspace,
     toast,
     view,
+    webdavWorkspaceProps,
+    webdavController,
   } = useMobileAppModel(appState, {
     onRootSecretSaved: () => {
       setDrawerOpen(false)
       setLocksModalOpen(true)
     },
+    locksModalOpen,
+    closeLocksModal: () => setLocksModalOpen(false),
   })
 
   return (
@@ -194,6 +212,8 @@ export function App() {
         {view === 'reader' && readerWorkspaceProps && <ReaderWorkspace {...readerWorkspaceProps} />}
 
         {view === 'acquire' && <AcquireWorkspace {...acquireWorkspace.workspaceProps} />}
+
+        {view === 'webdav' && <WebdavWorkspace controller={webdavController} />}
       </main>
 
       <ToastViewport toast={toast} skinAssets={appState.skinAssets} />

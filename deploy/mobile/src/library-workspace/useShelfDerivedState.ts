@@ -10,7 +10,7 @@ import {
   type SortMode,
 } from './libraryCore'
 
-type View = 'library' | 'downloads' | 'reader' | 'acquire'
+type View = 'library' | 'downloads' | 'reader' | 'acquire' | 'webdav'
 type ShelfSource = 'library' | 'downloads'
 
 type ShelfDerivedStateDeps = {

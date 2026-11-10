@@ -45,6 +45,8 @@ async def lifespan(app: FastAPI):
         lib_mgr.observer.stop()
         lib_mgr.observer.join()
     close_cbz_cache()
+    from api.routes.cgs import cgs_service
+    await cgs_service.aclose()
 
 
 def create_app() -> FastAPI:

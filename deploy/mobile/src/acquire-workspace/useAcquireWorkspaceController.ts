@@ -67,9 +67,17 @@ import type {
   CgsMcpFinalSummary,
   CgsMcpLlmConfig,
   CgsMcpPreferenceState,
+  RvAgentJobDetailState,
+  RvAgentJobEvent,
   RvAgentRepairState,
+  RvAgentJobSnapshot,
   CgsMcpSseEvent,
   RvAgentSuccessTarget,
+  CgsSubscriptionBookCandidate,
+  CgsSubscriptionBookEntry,
+  CgsSubscriptionConfig,
+  CgsSubscriptionFollowEntry,
+  CgsSubscriptionMode,
   RvAgentTimelineItem,
   CgsRunBadge,
   CgsModeSwap,
@@ -95,7 +103,10 @@ import {
   type ShelfBook,
   type CgsSite,
   apiGet,
+  apiDelete,
+  apiPatch,
   apiPost,
+  apiPut,
   buildUrl,
 } from '../mobileStore'
 
@@ -105,6 +116,57 @@ type ShowCgsStatusToast = (status: Record<string, unknown> | null) => void
 const CGS_STATUS_POLL_INTERVAL_MS = 1200
 const CGS_STATUS_POLL_LIMIT = 120
 const CGS_STATUS_TERMINAL = new Set(['completed', 'failed'])
+const CGS_STATUS_WAIT_LIMIT = 6
+const CGS_STATUS_WAIT_PATH = '/root/cgs/status/wait?timeout=25'
+const RV_AGENT_JOBS_POLL_INTERVAL_MS = 2500
+const RV_AGENT_JOB_SETTLED = new Set(['completed', 'failed', 'cancelled'])
+
+function subscriptionText(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : value === null || value === undefined ? '' : String(value).trim()
+}
+
+function subscriptionLookup(value: unknown): string {
+  return subscriptionText(value).toLowerCase()
+}
+
+function subscriptionComparable(value: unknown): string {
+  return subscriptionLookup(value).normalize('NFKC').replace(/[\s!！?？。、，,.:：;；'"“”‘’()（）[\]【】\-_/\\]+/g, '')
+}
+
+function cgsSiteValue(site: CgsSite): string {
+  const index = site.site_index ?? site.index
+  return index === undefined ? '' : String(index)
+}
+
+function cgsSiteName(site: CgsSite): string {
+  return subscriptionLookup(site.spider_name || site.name)
+}
+
+function subscriptionSiteForBookInfo(sites: CgsSite[], bookInfo: CgsSearchBookInfo): string {
+  const source = subscriptionLookup(bookInfo.source)
+  const matched = source ? sites.find((site) => cgsSiteName(site) === source) : undefined
+  return matched ? cgsSiteValue(matched) : sites[0] ? cgsSiteValue(sites[0]) : ''
+}
+
+function subscriptionBookRank(book: CgsBook, bookInfo: CgsSearchBookInfo): number {
+  const source = subscriptionLookup(bookInfo.source)
+  const bookSource = subscriptionLookup(book.source || book.site || book.spider_name)
+  const expectedTitle = subscriptionComparable(bookInfo.title || bookInfo.book)
+  const candidateTitle = subscriptionComparable(book.title || book.name)
+  let score = 0
+  if (source && bookSource !== source) score += 100
+  if (expectedTitle && candidateTitle === expectedTitle) score -= 40
+  else if (expectedTitle && candidateTitle.includes(expectedTitle)) score -= 20
+  else if (expectedTitle && !candidateTitle.includes(expectedTitle)) score += 20
+  return score
+}
+
+function sortSubscriptionBooks(books: CgsBook[], bookInfo: CgsSearchBookInfo): CgsBook[] {
+  return books
+    .map((book, index) => ({ book, index, rank: subscriptionBookRank(book, bookInfo) }))
+    .sort((left, right) => left.rank - right.rank || left.index - right.index)
+    .map((item) => item.book)
+}
 const CGS_MCP_PREVIEW_PROMPT_SUFFIX = [
   '',
   '',
@@ -125,6 +187,7 @@ type MobileAcquireControllerDeps = {
 type AcquireWorkspaceControllerDeps = {
   backendUrl: string
   busy: string
+  view: AppState['view']
   cgsBookshelfPath: string
   cgsConfigDraft: CgsConfigDraft
   cgsGateBusy: boolean
@@ -133,7 +196,9 @@ type AcquireWorkspaceControllerDeps = {
   cgsMcpLlmDraft: CgsMcpLlmConfig
   cgsAttachedBook: CgsAttachedBook | null
   cgsAttachedBookList: CgsAttachedBook[]
+  rvAgentJobDetails: Record<string, RvAgentJobDetailState>
   rvAgentLibrarySyncing: boolean
+  rvAgentJobs: RvAgentJobSnapshot[]
   rvAgentPrompt: string
   rvAgentPreferenceState: CgsMcpPreferenceState
   rvAgentRepair: RvAgentRepairState | null
@@ -147,6 +212,12 @@ type AcquireWorkspaceControllerDeps = {
   cgsSubmitStatusInfoText: string
   cgsSubmitPosition: CgsSubmitPosition
   cgsWorkspaceMode: CgsWorkspaceMode | null
+  subscribeBookInfo: CgsSearchBookInfo | null
+  subscribeSheetOpen: boolean
+  subscriptionBusy: string
+  subscriptionConfig: CgsSubscriptionConfig | null
+  subscriptionDraft: CgsSubscriptionConfig | null
+  subscriptionError: string
   episodesByBook: Record<string, CgsBookEpisode[]>
   hasRootSecret: () => boolean
   keyword: string
@@ -187,6 +258,10 @@ type AcquireWorkspaceControllerDeps = {
   setCgsSubmitStatusInfoOpen: Dispatch<SetStateAction<boolean>>
   setCgsSubmitStatusInfoText: Dispatch<SetStateAction<string>>
   setRvAgentExpandedToolId: Dispatch<SetStateAction<string | null>>
+  setRvAgentJobDetails: Dispatch<SetStateAction<Record<string, RvAgentJobDetailState>>>
+  setRvAgentJobs: Dispatch<SetStateAction<RvAgentJobSnapshot[]>>
+  setRvAgentJobsError: Dispatch<SetStateAction<string>>
+  setRvAgentJobsLoading: Dispatch<SetStateAction<boolean>>
   setRvAgentHistoryOpen: Dispatch<SetStateAction<boolean>>
   setRvAgentLibrarySyncing: Dispatch<SetStateAction<boolean>>
   setCgsMcpLlmConfig: Dispatch<SetStateAction<CgsMcpLlmConfig>>
@@ -204,6 +279,12 @@ type AcquireWorkspaceControllerDeps = {
   setCgsStatus: Dispatch<SetStateAction<Record<string, unknown> | null>>
   setCgsSubmitPosition: Dispatch<SetStateAction<CgsSubmitPosition>>
   setCgsWorkspaceMode: Dispatch<SetStateAction<CgsWorkspaceMode | null>>
+  setSubscribeBookInfo: Dispatch<SetStateAction<CgsSearchBookInfo | null>>
+  setSubscribeSheetOpen: Dispatch<SetStateAction<boolean>>
+  setSubscriptionBusy: Dispatch<SetStateAction<string>>
+  setSubscriptionConfig: Dispatch<SetStateAction<CgsSubscriptionConfig | null>>
+  setSubscriptionDraft: Dispatch<SetStateAction<CgsSubscriptionConfig | null>>
+  setSubscriptionError: Dispatch<SetStateAction<string>>
   setEpisodeLoadByBook: Dispatch<SetStateAction<Record<string, CgsEpisodeLoadState>>>
   setEpisodesByBook: Dispatch<SetStateAction<Record<string, CgsBookEpisode[]>>>
   setKeyword: Dispatch<SetStateAction<string>>
@@ -270,6 +351,105 @@ function cgsObject(value: unknown): Record<string, unknown> | null {
 
 function cgsString(value: unknown): string {
   return typeof value === 'string' ? value : value === null || value === undefined ? '' : String(value)
+}
+
+function cgsNumber(value: unknown, fallback: number): number {
+  const number = Number(value)
+  return Number.isFinite(number) && number > 0 ? Math.floor(number) : fallback
+}
+
+function cgsNonNegativeNumber(value: unknown, fallback: number): number {
+  const number = Number(value)
+  return Number.isFinite(number) && number >= 0 ? Math.floor(number) : fallback
+}
+
+function normalizeSubscriptionConfig(value: unknown): CgsSubscriptionConfig {
+  const payload = cgsObject(value) || {}
+  const broadcaster = cgsObject(payload.broadcaster) || {}
+  const subscriber = cgsObject(payload.subscriber) || {}
+  const schedule = cgsObject(broadcaster.schedule) || {}
+  const shareCard = cgsObject(broadcaster.share_card)
+  const mode = cgsString(payload.mode) === 'subscriber' ? 'subscriber' : 'broadcaster'
+  return {
+    customname: cgsString(payload.customname).trim() || 'default',
+    mode,
+    broadcaster: {
+      publish_bid: cgsString(broadcaster.publish_bid).trim() || null,
+      share_card: shareCard ? {
+        posted_at: cgsString(shareCard.posted_at).trim() || null,
+        discord_channel: cgsString(shareCard.discord_channel).trim() || null,
+        discord_message_id: cgsString(shareCard.discord_message_id).trim() || null,
+      } : null,
+      books: (Array.isArray(broadcaster.books) ? broadcaster.books : []).map((item) => {
+        const row = cgsObject(item) || {}
+        return {
+          site: cgsString(row.site).trim(),
+          url: cgsString(row.url).trim(),
+          title: cgsString(row.title).trim(),
+          enabled: row.enabled !== false,
+        }
+      }).filter((book) => book.site && book.url && book.title),
+      features: (Array.isArray(broadcaster.features) ? broadcaster.features : []).map((item) => {
+        const row = cgsObject(item) || {}
+        return {
+          site: cgsString(row.site).trim(),
+          kind: cgsString(row.kind).trim(),
+          value: cgsString(row.value).trim(),
+          enabled: row.enabled !== false,
+        }
+      }).filter((feature) => feature.site && feature.kind && feature.value),
+      schedule: {
+        weekdays: (Array.isArray(schedule.weekdays) ? schedule.weekdays : []).map((item) => cgsString(item).trim()).filter(Boolean),
+        time: cgsString(schedule.time).trim() || '21:00',
+      },
+    },
+    subscriber: {
+      follows: (Array.isArray(subscriber.follows) ? subscriber.follows : []).map((item) => {
+        const row = cgsObject(item) || {}
+        return {
+          bid: cgsString(row.bid).trim(),
+          alias: cgsString(row.alias).trim(),
+          added_at: cgsString(row.added_at).trim(),
+        }
+      }).filter((follow) => follow.bid),
+      pull_interval_hours: cgsNumber(subscriber.pull_interval_hours, 6),
+      initial_lookback_days: cgsNonNegativeNumber(subscriber.initial_lookback_days, 7),
+      auto_download: subscriber.auto_download !== false,
+    },
+  }
+}
+
+function normalizeRvAgentJobs(value: unknown): RvAgentJobSnapshot[] {
+  const payload = cgsObject(value)
+  const tasks = Array.isArray(payload?.tasks) ? payload.tasks : []
+  return tasks
+    .filter((task): task is RvAgentJobSnapshot => Boolean(cgsObject(task)?.task_id))
+    .sort((left, right) => cgsString(right.updated_at || right.created_at).localeCompare(cgsString(left.updated_at || left.created_at)))
+}
+
+function normalizeRvAgentJobEvents(value: unknown): RvAgentJobEvent[] {
+  const payload = cgsObject(value)
+  const events = Array.isArray(payload?.events) ? payload.events : []
+  return events.filter((event): event is RvAgentJobEvent => Boolean(cgsObject(event)))
+}
+
+function rvAgentJobHasOpenWork(job: RvAgentJobSnapshot): boolean {
+  return !RV_AGENT_JOB_SETTLED.has(cgsString(job.status))
+}
+
+function rvAgentJobHandoffPrompt(taskId: string, job?: RvAgentJobSnapshot): string {
+  const status = cgsString(job?.status)
+  const action = status === 'queued_waiting_cgs' || status === 'running'
+    ? '先调用 cgs_watch_task 按事件游标观察增量进度，不要重新提交下载，也不要改用完整 inspect。'
+    : '先调用 cgs_inspect_task 读取快照和事件，不要重新提交下载。'
+  const followUp = status === 'needs_user' || status === 'failed'
+    ? '如果任务需要处理，请按后台 planner 工具确定映射后再 redrive；如果还缺站点、书籍或章节信息，请明确向我询问。'
+    : '如果任务仍在 queued/running，就继续 watch；只有失败或 needs_user 后才进入 planner、redrive 或取消决策。'
+  return [
+    `继续处理 RV Agent 后台任务 ${taskId}。`,
+    action,
+    followUp,
+  ].join('')
 }
 
 function cgsJobId(status: Record<string, unknown> | null): string {
@@ -1005,6 +1185,276 @@ export function useAcquireWorkspaceController(deps: AcquireWorkspaceControllerDe
     }
   }
 
+  function applySubscriptionConfig(value: unknown): CgsSubscriptionConfig {
+    const next = normalizeSubscriptionConfig(value)
+    deps.setSubscriptionConfig(next)
+    deps.setSubscriptionDraft(next)
+    deps.setSubscriptionError('')
+    deps.setCgsConnection('online')
+    return next
+  }
+
+  async function loadSubscriptionConfig(customname = 'default', silent = false): Promise<CgsSubscriptionConfig | null> {
+    deps.setSubscriptionBusy('load')
+    try {
+      const profile = customname.trim() || 'default'
+      const response = await apiGet<CgsSubscriptionConfig>(
+        deps.backendUrl,
+        `/root/cgs/subscription/config?customname=${encodeURIComponent(profile)}`,
+      )
+      return applySubscriptionConfig(response)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : '订阅配置读取失败'
+      deps.setSubscriptionError(message)
+      deps.setCgsConnection('unreachable')
+      if (!silent) deps.show('error', message)
+      return null
+    } finally {
+      deps.setSubscriptionBusy('')
+    }
+  }
+
+  async function saveSubscriptionConfig(): Promise<void> {
+    if (!deps.subscriptionDraft) return
+    deps.setSubscriptionBusy('save')
+    try {
+      const response = await apiPut<CgsSubscriptionConfig>(
+        deps.backendUrl,
+        '/root/cgs/subscription/config',
+        deps.subscriptionDraft,
+        await deps.rootSecretHeaders(),
+      )
+      applySubscriptionConfig(response)
+      deps.show('ok', '订阅配置已保存')
+    } catch (error) {
+      const message = cgsRootActionErrorMessage(error, '订阅配置保存失败', deps.hasRootSecret())
+      deps.setSubscriptionError(message)
+      deps.show('error', message)
+    } finally {
+      deps.setSubscriptionBusy('')
+    }
+  }
+
+  async function switchSubscriptionMode(mode: CgsSubscriptionMode): Promise<void> {
+    const customname = deps.subscriptionDraft?.customname || deps.subscriptionConfig?.customname || 'default'
+    deps.setSubscriptionBusy('mode')
+    try {
+      const response = await apiPost<CgsSubscriptionConfig>(
+        deps.backendUrl,
+        '/root/cgs/subscription/mode',
+        { customname, mode },
+        await deps.rootSecretHeaders(),
+      )
+      applySubscriptionConfig(response)
+    } catch (error) {
+      const message = cgsRootActionErrorMessage(error, '订阅模式切换失败', deps.hasRootSecret())
+      deps.setSubscriptionError(message)
+      deps.show('error', message)
+    } finally {
+      deps.setSubscriptionBusy('')
+    }
+  }
+
+  async function searchSubscriptionSourceBook(keyword?: string): Promise<void> {
+    const bookInfo = deps.subscribeBookInfo
+    const titleCandidate = bookInfo?.candidates.find((candidate) => candidate.key === 'title')?.value.trim()
+    const candidateValue = keyword?.trim() || titleCandidate || bookInfo?.candidates[0]?.value.trim()
+    if (!bookInfo || !candidateValue) {
+      deps.setSubscriptionError('该作品缺少可搜索信息')
+      return
+    }
+    deps.setBusy('cgs-search')
+    deps.setSubscriptionError('')
+    deps.setCgsBooks([])
+    try {
+      let sites = deps.sites
+      if (!sites.length) {
+        const sitesResponse = await apiGet<{ sites: CgsSite[] }>(deps.backendUrl, '/root/cgs/sites')
+        sites = sitesResponse.sites || []
+        deps.setSites(sites)
+      }
+      const sourceSite = subscriptionSiteForBookInfo(sites, bookInfo)
+      const site = sourceSite || deps.selectedSite
+      if (site && site !== deps.selectedSite) deps.setSelectedSite(site)
+      if (!site) throw new Error('CGS 站点不可用')
+      deps.setCgsSearchBookInfo(bookInfo)
+      deps.setKeyword(candidateValue)
+      deps.setCgsWorkspaceMode('manual')
+      deps.setCgsStatus(null)
+      deps.cgsStatusToastKeyRef.current = ''
+      const response = await apiPost<{ session_id?: string; page?: number; books: CgsBook[] }>(deps.backendUrl, '/root/cgs/search', {
+        site: Number(site),
+        keyword: candidateValue,
+        page: 1,
+        reset_work: true,
+      })
+      deps.setCgsBooks([])
+      deps.setCgsSessionId('')
+      deps.setSelectedKeys([])
+      deps.setSelectedEpisodeKeysByBook({})
+      deps.setEpisodesByBook({})
+      deps.setEpisodeLoadByBook({})
+      deps.setChapterPanelBookKey('')
+      deps.setCgsBooks(sortSubscriptionBooks(response.books || [], bookInfo))
+      deps.setCgsSessionId(response.session_id || '')
+      deps.setCgsCurrentPage(Number(response.page) || 1)
+      deps.setCgsConnection('online')
+    } catch (error) {
+      const message = cgsWorkResetErrorMessage(error, error instanceof Error ? error.message : '订阅候选搜索失败')
+      deps.setSubscriptionError(message)
+      deps.setCgsConnection(cgsWorkResetJobRunning(error) ? 'online' : 'unreachable')
+      deps.show(cgsWorkResetJobRunning(error) ? 'warn' : 'error', message)
+    } finally {
+      deps.setBusy('')
+    }
+  }
+
+  async function addSubscriptionBook(book: CgsSubscriptionBookCandidate): Promise<void> {
+    const customname = deps.subscriptionDraft?.customname || deps.subscriptionConfig?.customname || 'default'
+    deps.setSubscriptionBusy('book')
+    try {
+      const response = await apiPost<CgsSubscriptionConfig>(
+        deps.backendUrl,
+        '/root/cgs/subscription/broadcaster/books',
+        { customname, ...book, enabled: true },
+        await deps.rootSecretHeaders(),
+      )
+      applySubscriptionConfig(response)
+      deps.show('ok', '已加入追更')
+    } catch (error) {
+      const message = cgsRootActionErrorMessage(error, '追更作品添加失败', deps.hasRootSecret())
+      deps.setSubscriptionError(message)
+      deps.show('error', message)
+    } finally {
+      deps.setSubscriptionBusy('')
+    }
+  }
+
+  async function updateSubscriptionBook(index: number, patch: Partial<CgsSubscriptionBookEntry>): Promise<void> {
+    const customname = deps.subscriptionDraft?.customname || deps.subscriptionConfig?.customname || 'default'
+    deps.setSubscriptionBusy('book')
+    try {
+      const response = await apiPatch<CgsSubscriptionConfig>(
+        deps.backendUrl,
+        `/root/cgs/subscription/broadcaster/books/${index}?customname=${encodeURIComponent(customname)}`,
+        patch,
+        await deps.rootSecretHeaders(),
+      )
+      applySubscriptionConfig(response)
+    } catch (error) {
+      const message = cgsRootActionErrorMessage(error, '追更作品更新失败', deps.hasRootSecret())
+      deps.setSubscriptionError(message)
+      deps.show('error', message)
+    } finally {
+      deps.setSubscriptionBusy('')
+    }
+  }
+
+  async function removeSubscriptionBook(index: number): Promise<void> {
+    const customname = deps.subscriptionDraft?.customname || deps.subscriptionConfig?.customname || 'default'
+    deps.setSubscriptionBusy('book')
+    try {
+      const response = await apiDelete<CgsSubscriptionConfig>(
+        deps.backendUrl,
+        `/root/cgs/subscription/broadcaster/books/${index}?customname=${encodeURIComponent(customname)}`,
+        await deps.rootSecretHeaders(),
+      )
+      applySubscriptionConfig(response)
+    } catch (error) {
+      const message = cgsRootActionErrorMessage(error, '追更作品移除失败', deps.hasRootSecret())
+      deps.setSubscriptionError(message)
+      deps.show('error', message)
+    } finally {
+      deps.setSubscriptionBusy('')
+    }
+  }
+
+  async function publishSubscriptionShareCard(): Promise<void> {
+    const customname = deps.subscriptionDraft?.customname || deps.subscriptionConfig?.customname || 'default'
+    deps.setSubscriptionBusy('publish')
+    try {
+      const response = await apiPost<CgsSubscriptionConfig>(
+        deps.backendUrl,
+        `/root/cgs/subscription/broadcaster/share-card?customname=${encodeURIComponent(customname)}`,
+        {},
+        await deps.rootSecretHeaders(),
+      )
+      applySubscriptionConfig(response)
+      deps.show('ok', '分享链已发布')
+    } catch (error) {
+      const message = cgsRootActionErrorMessage(error, '分享链发布失败', deps.hasRootSecret())
+      deps.setSubscriptionError(message)
+      deps.show('error', message)
+    } finally {
+      deps.setSubscriptionBusy('')
+    }
+  }
+
+  async function addSubscriptionFollow(bid: string, alias: string): Promise<void> {
+    const customname = deps.subscriptionDraft?.customname || deps.subscriptionConfig?.customname || 'default'
+    deps.setSubscriptionBusy('follow')
+    try {
+      const response = await apiPost<CgsSubscriptionConfig>(
+        deps.backendUrl,
+        '/root/cgs/subscription/subscriber/follows',
+        { customname, bid, alias },
+        await deps.rootSecretHeaders(),
+      )
+      applySubscriptionConfig(response)
+      deps.show('ok', '已加入订阅源')
+    } catch (error) {
+      const message = cgsRootActionErrorMessage(error, '订阅源添加失败', deps.hasRootSecret())
+      deps.setSubscriptionError(message)
+      deps.show('error', message)
+    } finally {
+      deps.setSubscriptionBusy('')
+    }
+  }
+
+  async function updateSubscriptionFollow(index: number, patch: Partial<CgsSubscriptionFollowEntry>): Promise<void> {
+    const customname = deps.subscriptionDraft?.customname || deps.subscriptionConfig?.customname || 'default'
+    deps.setSubscriptionBusy('follow')
+    try {
+      const response = await apiPatch<CgsSubscriptionConfig>(
+        deps.backendUrl,
+        `/root/cgs/subscription/subscriber/follows/${index}?customname=${encodeURIComponent(customname)}`,
+        patch,
+        await deps.rootSecretHeaders(),
+      )
+      applySubscriptionConfig(response)
+    } catch (error) {
+      const message = cgsRootActionErrorMessage(error, '订阅源更新失败', deps.hasRootSecret())
+      deps.setSubscriptionError(message)
+      deps.show('error', message)
+    } finally {
+      deps.setSubscriptionBusy('')
+    }
+  }
+
+  async function removeSubscriptionFollow(index: number): Promise<void> {
+    const customname = deps.subscriptionDraft?.customname || deps.subscriptionConfig?.customname || 'default'
+    deps.setSubscriptionBusy('follow')
+    try {
+      const response = await apiDelete<CgsSubscriptionConfig>(
+        deps.backendUrl,
+        `/root/cgs/subscription/subscriber/follows/${index}?customname=${encodeURIComponent(customname)}`,
+        await deps.rootSecretHeaders(),
+      )
+      applySubscriptionConfig(response)
+    } catch (error) {
+      const message = cgsRootActionErrorMessage(error, '订阅源移除失败', deps.hasRootSecret())
+      deps.setSubscriptionError(message)
+      deps.show('error', message)
+    } finally {
+      deps.setSubscriptionBusy('')
+    }
+  }
+
+  function closeSubscribeSheet(): void {
+    deps.setSubscribeSheetOpen(false)
+    deps.setSubscriptionError('')
+  }
+
   function syncCgsSavePathFromBookshelf() {
     const nextPath = deps.cgsBookshelfPath.trim()
     if (!nextPath) return
@@ -1632,6 +2082,7 @@ export function useAcquireWorkspaceController(deps: AcquireWorkspaceControllerDe
       prompt: cgsMcpTransportPrompt(prompt, previewMode),
       llm: deps.cgsMcpLlmConfig,
       preview_mode: previewMode,
+      supervisor_mode: true,
       session_id: sessionId,
     }
     const preferenceContext = cgsMcpPreferencePromptContext(deps.rvAgentPreferenceState, preferenceBookKinds)
@@ -1797,22 +2248,18 @@ export function useAcquireWorkspaceController(deps: AcquireWorkspaceControllerDe
     deps.setCgsSubmitStatusInfoText('')
     deps.cgsStatusToastKeyRef.current = ''
     try {
-      await apiPost<Record<string, unknown>>(deps.backendUrl, '/root/cgs/work/reset', {})
+      const response = await apiPost<{ session_id?: string; page?: number; books: CgsBook[] }>(deps.backendUrl, '/root/cgs/search', {
+        site: Number(deps.selectedSite),
+        keyword: deps.keyword.trim(),
+        page: 1,
+        reset_work: true,
+      })
       deps.setCgsBooks([])
       deps.setCgsSessionId('')
       clearCgsSelections()
       deps.setEpisodesByBook({})
       deps.setEpisodeLoadByBook({})
       deps.setChapterPanelBookKey('')
-      deps.setCgsStatus(null)
-      deps.setCgsSubmitStatusInfoOpen(false)
-      deps.setCgsSubmitStatusInfoText('')
-      deps.cgsStatusToastKeyRef.current = ''
-      const response = await apiPost<{ session_id?: string; page?: number; books: CgsBook[] }>(deps.backendUrl, '/root/cgs/search', {
-        site: Number(deps.selectedSite),
-        keyword: deps.keyword.trim(),
-        page: 1,
-      })
       deps.setCgsBooks(response.books || [])
       deps.setCgsSessionId(response.session_id || '')
       deps.setCgsCurrentPage(Number(response.page) || 1)
@@ -1956,12 +2403,10 @@ export function useAcquireWorkspaceController(deps: AcquireWorkspaceControllerDe
 
   async function pollCgsStatusUntilTerminal(): Promise<Record<string, unknown> | null> {
     let latest: Record<string, unknown> | null = null
-    for (let index = 0; index < CGS_STATUS_POLL_LIMIT; index += 1) {
-      const status = await readCgsStatus()
+    for (let index = 0; index < CGS_STATUS_WAIT_LIMIT; index += 1) {
+      const status = await readCgsStatus(CGS_STATUS_WAIT_PATH)
       latest = status
-      const statusKey = getCgsStatusKey(status)
-      if (CGS_STATUS_TERMINAL.has(statusKey)) return status
-      await sleep(CGS_STATUS_POLL_INTERVAL_MS)
+      if (CGS_STATUS_TERMINAL.has(getCgsStatusKey(status))) return status
     }
     return latest
   }
@@ -1976,8 +2421,8 @@ export function useAcquireWorkspaceController(deps: AcquireWorkspaceControllerDe
     }
   }
 
-  async function readCgsStatus(): Promise<Record<string, unknown>> {
-    const status = await apiGet<Record<string, unknown>>(deps.backendUrl, '/root/cgs/status')
+  async function readCgsStatus(path = '/root/cgs/status'): Promise<Record<string, unknown>> {
+    const status = await apiGet<Record<string, unknown>>(deps.backendUrl, path)
     deps.setCgsStatus(status)
     deps.setCgsConnection('online')
     deps.showCgsStatusToast(status)
@@ -1994,6 +2439,174 @@ export function useAcquireWorkspaceController(deps: AcquireWorkspaceControllerDe
       }
     }
   }
+
+  async function refreshRvAgentJobs(options: { silentError?: boolean } = {}) {
+    deps.setRvAgentJobsLoading(true)
+    try {
+      const response = await apiGet<Record<string, unknown>>(
+        deps.backendUrl,
+        '/root/cgs/jobs',
+        await deps.rootSecretHeaders(),
+      )
+      deps.setRvAgentJobs(normalizeRvAgentJobs(response))
+      deps.setRvAgentJobsError('')
+      deps.setCgsConnection('online')
+    } catch (error) {
+      if (!options.silentError) {
+        deps.setRvAgentJobsError(error instanceof Error ? error.message : 'RV Agent 后台任务读取失败')
+      }
+    } finally {
+      deps.setRvAgentJobsLoading(false)
+    }
+  }
+
+  async function cancelRvAgentJob(taskId: string) {
+    const normalizedTaskId = taskId.trim()
+    if (!normalizedTaskId) return
+    try {
+      const snapshot = await apiPost<RvAgentJobSnapshot>(
+        deps.backendUrl,
+        `/root/cgs/jobs/${encodeURIComponent(normalizedTaskId)}/cancel`,
+        { reason: 'user_stop', message: '用户在 RV Agent 移动端取消后台任务', remember: false },
+        await deps.rootSecretHeaders(),
+      )
+      deps.setRvAgentJobs((tasks) => {
+        const existing = tasks.some((task) => task.task_id === snapshot.task_id)
+        return existing
+          ? tasks.map((task) => task.task_id === snapshot.task_id ? snapshot : task)
+          : [snapshot, ...tasks]
+      })
+      deps.setRvAgentJobsError('')
+      deps.show('ok', '已取消后台任务')
+    } catch (error) {
+      deps.setRvAgentJobsError(error instanceof Error ? error.message : 'RV Agent 后台任务取消失败')
+      deps.show('error', error instanceof Error ? error.message : 'RV Agent 后台任务取消失败')
+    }
+  }
+
+  async function approveRvAgentRepairPlanJob(taskId: string) {
+    const normalizedTaskId = taskId.trim()
+    if (!normalizedTaskId || deps.busy === 'rv-agent-repair-plan-redrive') return
+    deps.setBusy('rv-agent-repair-plan-redrive')
+    try {
+      const response = await apiPost<Record<string, unknown>>(
+        deps.backendUrl,
+        `/root/cgs/jobs/${encodeURIComponent(normalizedTaskId)}/repair-plan/redrive`,
+        {
+          reason: 'mobile_approved_repair_plan_redrive',
+          approved_by: 'rv_mobile',
+          approve_model_proposal: true,
+        },
+        await deps.rootSecretHeaders(),
+      )
+      const parent = cgsObject(response.parent)
+      if (parent?.task_id) {
+        const snapshot = parent as RvAgentJobSnapshot
+        deps.setRvAgentJobs((tasks) => {
+          const existing = tasks.some((task) => task.task_id === snapshot.task_id)
+          return existing
+            ? tasks.map((task) => task.task_id === snapshot.task_id ? snapshot : task)
+            : [snapshot, ...tasks]
+        })
+      }
+      deps.setRvAgentJobsError('')
+      deps.show('ok', '修复计划已批准并重投')
+      await refreshRvAgentJobs()
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'RV Agent 修复计划重投失败'
+      deps.setRvAgentJobsError(message)
+      deps.show('error', message)
+    } finally {
+      deps.setBusy('')
+    }
+  }
+
+  async function inspectRvAgentJob(taskId: string) {
+    const normalizedTaskId = taskId.trim()
+    if (!normalizedTaskId) return
+    deps.setRvAgentJobDetails((state) => ({
+      ...state,
+      [normalizedTaskId]: {
+        events: state[normalizedTaskId]?.events || [],
+        loading: true,
+        error: '',
+      },
+    }))
+    try {
+      const response = await apiGet<Record<string, unknown>>(
+        deps.backendUrl,
+        `/root/cgs/jobs/${encodeURIComponent(normalizedTaskId)}/events`,
+        await deps.rootSecretHeaders(),
+      )
+      deps.setRvAgentJobDetails((state) => ({
+        ...state,
+        [normalizedTaskId]: {
+          events: normalizeRvAgentJobEvents(response),
+          loading: false,
+          error: '',
+        },
+      }))
+    } catch (error) {
+      deps.setRvAgentJobDetails((state) => ({
+        ...state,
+        [normalizedTaskId]: {
+          events: state[normalizedTaskId]?.events || [],
+          loading: false,
+          error: error instanceof Error ? error.message : 'RV Agent 后台任务详情读取失败',
+        },
+      }))
+    }
+  }
+
+  async function handoffRvAgentJob(taskId: string) {
+    const normalizedTaskId = taskId.trim()
+    if (!normalizedTaskId || deps.rvAgentRunning) return
+    if (!cgsMcpConfigured(deps.cgsMcpLlmConfig)) {
+      deps.setRvAgentRepair(rvAgentRepairFromClass('llm_config_missing', ''))
+      return
+    }
+    const prompt = rvAgentJobHandoffPrompt(
+      normalizedTaskId,
+      deps.rvAgentJobs.find((job) => job.task_id === normalizedTaskId),
+    )
+    deps.rvAgentLastRunRef.current = { prompt, attachedBookList: [] }
+    deps.setRvAgentPromptHistory((history) => saveCgsMcpPromptHistory(prompt, history))
+    deps.setRvAgentPrompt('')
+    deps.setCgsWorkspaceMode('mcp')
+    await runCgsMcpPrompt(prompt, [])
+  }
+
+  const rvAgentHasOpenJobs = deps.rvAgentJobs.some(rvAgentJobHasOpenWork)
+
+  useEffect(() => {
+    if (deps.view !== 'acquire') return
+    let cancelled = false
+    const refresh = async () => {
+      await refreshRvAgentJobs({ silentError: deps.cgsWorkspaceMode !== 'mcp' })
+      if (cancelled) return
+    }
+    void refresh()
+    return () => {
+      cancelled = true
+    }
+  }, [deps.backendUrl, deps.view, deps.cgsWorkspaceMode])
+
+  useEffect(() => {
+    if (deps.cgsWorkspaceMode !== 'mcp' && !deps.rvAgentRunning && !rvAgentHasOpenJobs) return
+    let cancelled = false
+    let timeoutId: number | undefined
+    const tick = async () => {
+      if (cancelled) return
+      await refreshRvAgentJobs()
+      if (cancelled) return
+      timeoutId = window.setTimeout(tick, RV_AGENT_JOBS_POLL_INTERVAL_MS)
+    }
+    void tick()
+    return () => {
+      cancelled = true
+      if (timeoutId !== undefined) window.clearTimeout(timeoutId)
+    }
+  }, [deps.backendUrl, deps.cgsWorkspaceMode, deps.rvAgentRunning, rvAgentHasOpenJobs])
 
   useEffect(() => {
     if (
@@ -2013,19 +2626,36 @@ export function useAcquireWorkspaceController(deps: AcquireWorkspaceControllerDe
 
   return {
     completeCgsGateFlight,
+    closeSubscribeSheet,
     clearBookEpisodes,
     closeCgsSubmitStatusInfo,
     closeChapterPanel,
     finishCgsSubmitDrag,
     handleRvAgentPromptKeyDown,
     loadCgsConfig,
+    loadSubscriptionConfig,
     loadCgsSites,
     moveCgsSubmitDrag,
     openCgsSubmitStatusInfo,
     openChapterPanel,
     probeCgsMcp,
     refreshCgsStatus,
+    addSubscriptionBook,
+    addSubscriptionFollow,
+    publishSubscriptionShareCard,
+    removeSubscriptionBook,
+    removeSubscriptionFollow,
+    saveSubscriptionConfig,
+    searchSubscriptionSourceBook,
+    switchSubscriptionMode,
+    updateSubscriptionBook,
+    updateSubscriptionFollow,
     repairCgsMissingPages,
+    cancelRvAgentJob,
+    approveRvAgentRepairPlanJob,
+    handoffRvAgentJob,
+    inspectRvAgentJob,
+    refreshRvAgentJobs,
     retryBookEpisodes: (bookKey: string) => loadBookEpisodes(bookKey, true),
     runCgsGateLoad,
     removeRvAgentHistoryPrompt,
@@ -2060,7 +2690,9 @@ export function useMobileAcquireControllerModel(appState: AppState, deps: Mobile
     cgsAttachedBookList,
     cgsMcpLlmConfig,
     cgsMcpLlmDraft,
+    rvAgentJobDetails,
     rvAgentLibrarySyncing,
+    rvAgentJobs,
     rvAgentPrompt,
     rvAgentPreferenceState,
     rvAgentRepair,
@@ -2074,6 +2706,12 @@ export function useMobileAcquireControllerModel(appState: AppState, deps: Mobile
     cgsSubmitStatusInfoText,
     cgsSubmitPosition,
     cgsWorkspaceMode,
+    subscribeBookInfo,
+    subscribeSheetOpen,
+    subscriptionBusy,
+    subscriptionConfig,
+    subscriptionDraft,
+    subscriptionError,
     episodesByBook,
     keyword,
     selectedEpisodeKeysByBook,
@@ -2107,6 +2745,10 @@ export function useMobileAcquireControllerModel(appState: AppState, deps: Mobile
     setCgsSubmitStatusInfoOpen,
     setCgsSubmitStatusInfoText,
     setRvAgentExpandedToolId,
+    setRvAgentJobDetails,
+    setRvAgentJobs,
+    setRvAgentJobsError,
+    setRvAgentJobsLoading,
     setRvAgentHistoryOpen,
     setRvAgentLibrarySyncing,
     setCgsMcpLlmConfig,
@@ -2124,6 +2766,12 @@ export function useMobileAcquireControllerModel(appState: AppState, deps: Mobile
     setCgsStatus,
     setCgsSubmitPosition,
     setCgsWorkspaceMode,
+    setSubscribeBookInfo,
+    setSubscribeSheetOpen,
+    setSubscriptionBusy,
+    setSubscriptionConfig,
+    setSubscriptionDraft,
+    setSubscriptionError,
     setEpisodeLoadByBook,
     setEpisodesByBook,
     setKeyword,
@@ -2136,6 +2784,7 @@ export function useMobileAcquireControllerModel(appState: AppState, deps: Mobile
   return useAcquireWorkspaceController({
     backendUrl,
     busy,
+    view: appState.view,
     cgsBookshelfPath: deps.cgsBookshelfPath,
     cgsConfigDraft,
     cgsGateBusy: deps.cgsGateBusy,
@@ -2144,7 +2793,9 @@ export function useMobileAcquireControllerModel(appState: AppState, deps: Mobile
     cgsAttachedBookList,
     cgsMcpLlmConfig,
     cgsMcpLlmDraft,
+    rvAgentJobDetails,
     rvAgentLibrarySyncing,
+    rvAgentJobs,
     rvAgentPrompt,
     rvAgentPreferenceState,
     rvAgentRepair,
@@ -2158,6 +2809,12 @@ export function useMobileAcquireControllerModel(appState: AppState, deps: Mobile
     cgsSubmitStatusInfoText,
     cgsSubmitPosition,
     cgsWorkspaceMode,
+    subscribeBookInfo,
+    subscribeSheetOpen,
+    subscriptionBusy,
+    subscriptionConfig,
+    subscriptionDraft,
+    subscriptionError,
     episodesByBook,
     hasRootSecret,
     keyword,
@@ -2198,6 +2855,10 @@ export function useMobileAcquireControllerModel(appState: AppState, deps: Mobile
     setCgsSubmitStatusInfoOpen,
     setCgsSubmitStatusInfoText,
     setRvAgentExpandedToolId,
+    setRvAgentJobDetails,
+    setRvAgentJobs,
+    setRvAgentJobsError,
+    setRvAgentJobsLoading,
     setRvAgentHistoryOpen,
     setRvAgentLibrarySyncing,
     setCgsMcpLlmConfig,
@@ -2215,6 +2876,12 @@ export function useMobileAcquireControllerModel(appState: AppState, deps: Mobile
     setCgsStatus,
     setCgsSubmitPosition,
     setCgsWorkspaceMode,
+    setSubscribeBookInfo,
+    setSubscribeSheetOpen,
+    setSubscriptionBusy,
+    setSubscriptionConfig,
+    setSubscriptionDraft,
+    setSubscriptionError,
     setEpisodeLoadByBook,
     setEpisodesByBook,
     setKeyword,
