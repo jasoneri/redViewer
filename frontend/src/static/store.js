@@ -66,6 +66,28 @@ export const kemonoData = {
   BookList: reactive({arr: []})
 }
 
+// displaySettings 默认值。读取 localStorage 后必须做字段级 merge（只补缺不覆盖），
+// 否则老用户存档缺新键（如 pageLayout/readingDirection）会得到 undefined
+const DISPLAY_SETTINGS_DEFAULTS = {
+  showSlider: false,
+  showNavBtn: true,
+  showCenterNextPrev: true,
+  readingMode: 'scroll',  // 'scroll' | 'page'
+  pageLayout: 'auto',     // 'auto' | 'single' | 'double'（page 布局下生效）
+  readingDirection: 'ltr', // 'ltr' | 'rtl'（日漫右开本）
+  btnGroupPosition: 'top'  // 'top' | 'bottom'
+}
+
+function loadDisplaySettings() {
+  const defaults = { ...DISPLAY_SETTINGS_DEFAULTS }
+  try {
+    const saved = JSON.parse(localStorage.getItem('displaySettings') || '{}')
+    return { ...defaults, ...saved }
+  } catch (_) {
+    return defaults
+  }
+}
+
 export const useSettingsStore = defineStore('settings', {
   state: () => ({
     viewSettings: JSON.parse(localStorage.getItem('viewSettings') || JSON.stringify({
@@ -75,13 +97,7 @@ export const useSettingsStore = defineStore('settings', {
       isEro: false
     })),
     isSeriesOnly: false,
-    displaySettings: JSON.parse(localStorage.getItem('displaySettings') || JSON.stringify({
-      showSlider: false,
-      showNavBtn: true,
-      showCenterNextPrev: true,
-      readingMode: 'scroll',  // 'scroll' | 'page'
-      btnGroupPosition: 'top'  // 'top' | 'bottom'
-    })),
+    displaySettings: loadDisplaySettings(),
     pageRecords: JSON.parse(localStorage.getItem('pageRecords') || '{}'),
     scrollConf: JSON.parse(localStorage.getItem('scrollConf') || JSON.stringify({
       intervalTime: 15,
@@ -90,6 +106,10 @@ export const useSettingsStore = defineStore('settings', {
     sortValue: localStorage.getItem('sortValue') || '',
     customSorts: JSON.parse(localStorage.getItem('customSorts') || '[]'),
     scrollTopRecords: JSON.parse(localStorage.getItem('scrollTopRecords') || '{}'),
+    // 每本书「最近读的章节」显式指针（键：lib␟book，值：ep）。
+    // 为什么不用 pageRecords 里的 at 猜：老数据大多没有 at，只要有一条被盖了 at
+    // 就会被永远当成「最近」——而且「点恢复阅读→进入该章→at 被刷新」会形成自锁死循环。
+    lastReadEpRecords: JSON.parse(localStorage.getItem('lastReadEpRecords') || '{}'),
     locks: { config_path: false, book_handle: false, switch_doujin: false, force_rescan: false },
     isPathConfigured: true
   }),
@@ -118,12 +138,22 @@ export const useSettingsStore = defineStore('settings', {
       this.displaySettings.readingMode = mode
       localStorage.setItem('displaySettings', JSON.stringify(this.displaySettings))
     },
+    setPageLayout(layout) {
+      this.displaySettings.pageLayout = layout
+      localStorage.setItem('displaySettings', JSON.stringify(this.displaySettings))
+    },
+    setReadingDirection(direction) {
+      this.displaySettings.readingDirection = direction
+      localStorage.setItem('displaySettings', JSON.stringify(this.displaySettings))
+    },
     setBtnGroupPosition(position) {
       this.displaySettings.btnGroupPosition = position
       localStorage.setItem('displaySettings', JSON.stringify(this.displaySettings))
     },
-    savePageRecord(bookName, page) {
-      this.pageRecords[bookName] = page
+    // page 记录统一存 { v:2, page, pageTotal }；v1 旧数据是纯数字（图索引），
+    // 读取侧负责映射，这里只做存储
+    savePageRecord(bookName, page, pageTotal) {
+      this.pageRecords[bookName] = { v: 2, page, pageTotal }
       localStorage.setItem('pageRecords', JSON.stringify(this.pageRecords))
     },
     getPageRecord(bookName) {

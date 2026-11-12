@@ -1,6 +1,6 @@
 <template>
   <el-button
-      :class="['handle-btn', { 'vertical-btn-sv': verticalMode }]"
+      :class="['handle-btn', { 'vertical-btn-sv': verticalMode, 'cover-btn-sv': coverMode }]"
       type="success"
       @click="retain(props.bookName)"
       :disabled="settingsStore.locks.book_handle"
@@ -8,7 +8,7 @@
       <el-icon size="large"><SaveIcon /></el-icon>
   </el-button>
   <el-button
-      :class="['handle-btn', { 'vertical-btn-del': verticalMode }]"
+      :class="['handle-btn', { 'vertical-btn-del': verticalMode, 'cover-btn-del': coverMode }]"
       :type="isCompleteDel ? 'danger' : 'warning'"
       @click="isCompleteDel ? delBook(props.bookName) : removeBook(props.bookName)"
       :disabled="settingsStore.locks.book_handle"
@@ -35,7 +35,9 @@
       delCallBack:{type: Function, required: true},
       bookHandlePath:{type: String, required: true},
       handleApiBodyExtra:{type: Object, required: false},
-      verticalMode:{type: Boolean, required: false}
+      verticalMode:{type: Boolean, required: false},
+      // 封面角标模式：配合父级 .cover-handle 绝对定位容器，1:1 方钮竖排
+      coverMode:{type: Boolean, required: false}
     })
 
     const handleBook = async(handle, book, callBack) => {
@@ -65,6 +67,8 @@
 </script>
 
 <style lang="scss" scoped>
+@use '@/styles/breakpoints' as bp;
+
 .handle-btn {
     width: 50%;
     height: 100%;
@@ -87,6 +91,35 @@
     }
     &.vertical-btn-del {
       @include vertical-btn(10vh);
+    }
+
+    /* 封面角标模式：定位交给父级 .cover-handle，这里只做 1:1 方形 + 半透明浮层质感。
+     显式清掉 el-button 的 padding / min-width / 边框占位，否则实测会从 28px 撑成 30px（不再是 1:1）。 */
+    &.cover-btn-sv,
+    &.cover-btn-del {
+      position: static;
+      width: 28px;
+      height: 28px;
+      min-width: 0;
+      margin: 0;
+      padding: 0;
+      border: none;
+      border-radius: 0;
+      opacity: 0.75;
+      font-size: 14px;
+      box-sizing: border-box;
+      &:hover {
+        opacity: 1;
+      }
+
+      @include bp.above(sm) {
+        width: 36px;
+        height: 36px;
+        font-size: 18px;
+      }
+    }
+    &.cover-btn-del {
+      border-top: 1px solid rgba(0, 0, 0, 0.18);
     }
 }
 </style>

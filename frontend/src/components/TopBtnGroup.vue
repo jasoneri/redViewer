@@ -5,7 +5,7 @@
       <el-icon v-if="!isDark" size="large"><SunIcon /></el-icon>
       <el-icon v-else size="large"><MoonIcon /></el-icon>
     </el-button>
-    <el-button type="info" style="flex: 1; height: 100%" @click="toggleViewMode">
+    <el-button v-if="showViewToggle" type="info" style="flex: 1; height: 100%" @click="toggleViewMode">
       <el-icon v-if="isListMode" size="large"><ListIcon /></el-icon>
       <el-icon v-else size="large"><Grid /></el-icon>
     </el-button>
@@ -13,18 +13,19 @@
                style="flex: 7; height: 100%; font-size: 15px">
       重新加载</el-button>
 
-    <el-dropdown trigger="click" style="flex: 1; height: 100%;" placement="bottom-end" size="large">
+    <el-dropdown trigger="click" style="flex: 1; height: 100%;" placement="bottom-end" size="large" popper-class="rvfd-popper">
       <el-button type="success" @click="menuVisible = true" style="width: 100%; height: 100%;">
         <el-icon size="large"><Menu /></el-icon>
       </el-button>
         <template #dropdown>
-          <el-dropdown-menu>
+          <el-dropdown-menu class="rvfd-menu">
             <el-dropdown-item :icon="Operation" @click="showConfDialog">配置</el-dropdown-item>
             <el-dropdown-item :icon="Filter" @click="open_filter">筛选</el-dropdown-item>
             <el-dropdown-item :icon="Switch" @click="switchDelMode">删除模式</el-dropdown-item>
             <el-dropdown-item @click="switchEroMode">
               <el-icon><DoujinIcon /></el-icon>&nbsp;切换同人志</el-dropdown-item>
-            <el-select v-model="select_value" placeholder="排序" placement="left-start">
+            <!-- 排序：下拉菜单里的二级弹层，同样走 rvfd-popper 视觉层 -->
+            <el-select v-model="select_value" placeholder="排序" placement="left-start" popper-class="rvfd-popper">
               <el-option
                 v-for="item in select_options" style="height: 100%" :icon="Sort"
                 :key="item.value" :label="item.label" :value="item.value"
@@ -76,12 +77,14 @@ import ConfigDialog from '@/components/func/ConfigDialog.vue'
 import FilterDialog from '@/components/func/FilterDialog.vue'
 
 const props = defineProps({
-  modelValue: {type: Boolean, required: true},
+  // 信息架构（menu-ia-audit.md P1-2）：kemono 页无列表/网格双视图，不传 modelValue 并以 show-view-toggle=false 隐藏切换钮
+  modelValue: {type: Boolean, default: true},
   reload:{type: Function, required: true},
   items: {type: Object, required: false},
   filteredItems: {type: Object, required: false},
   handleFilter: {type: Function, required: false},
-  keywords_list: {type: Array, required: false}
+  keywords_list: {type: Array, required: false},
+  showViewToggle: {type: Boolean, default: true}
 })
 
 const emit = defineEmits(['send_sort', 'update:modelValue', 'switchEro'])
@@ -99,27 +102,16 @@ const select_options = computed(() => [
   ...settingsStore.customSorts
 ])
 
+// 暗色 class 的初始化已上提到 main.js（src/static/darkTheme.js）——全路由生效，
+// 直链进 /book 也有 html.dark。本组件只保留开关动作，不再自建 useDark 实例
+// （两处初始化会双实例抢默认值，且列表页以外根本挂载不到）。
 onMounted(() => {
   emit('update:modelValue', isListMode.value)
-  setTheme(isDark.value)
 })
 
-const setTheme = (isDarkMode) => {
-  const html = document.querySelector('html')
-  if (html) {
-    if (isDarkMode) {
-      html.classList.remove("light")
-      html.classList.add("dark")
-    } else {
-      html.classList.remove("dark")
-      html.classList.add("light")
-    }
-  }
-}
-
 const toggleDark = () => {
+  // 改设置即唯一真源：darkTheme.js 里的 watch 会把 class 同步过去
   settingsStore.toggleDark()
-  setTheme(isDark.value)
 }
 
 const toggleViewMode = () => {
@@ -212,90 +204,34 @@ const handleSeriesOnly = () => {
 .switch {
   width: 40px;
   height: 20px;
-  border: 1px solid #dcdfe6;
+  // 全部走 el 变量：暗色下不再出现刺眼白底（原 #fff !important 硬编码）
+  border: 1px solid var(--el-border-color, #dcdfe6);
   border-radius: 10px;
   box-sizing: border-box;
   cursor: pointer;
   padding-bottom: 0;
   padding-top: 0;
-  background-color: #fff !important;
+  background-color: var(--el-fill-color-blank, #fff) !important;
   font-size: 12px;
 }
 
 .isDark-switch {
-  background-color: rgb(8, 8, 8) !important;
+  background-color: var(--el-bg-color-page, #080808) !important;
   .el-icon {
-    color: #fff;
+    color: var(--el-text-color-primary, #fff);
     margin-left: 15px;
   }
 }
 
 .noDark-switch {
-  background-color: #ebeef5 !important;
+  background-color: var(--el-fill-color-dark, #ebeef5) !important;
   .el-icon {
-    background-color: #fff !important;
+    background-color: var(--el-bg-color, #fff) !important;
     padding: 2px;
     border-radius: 50%;
-    color: #000;
+    color: var(--el-text-color-primary, #000);
     margin-left: -8px;
   }
 }
 
-.filter-input-wrapper {
-  position: relative;
-  display: flex;
-  align-items: center;
-  
-  .el-dropdown {
-    position: absolute;
-    right: 10px;
-  }
-  
-  .el-input {
-    width: 100%;
-  }
-}
-
-.keyword-dropdown {
-  max-height: 45vh;
-  overflow-y: auto;
-  -webkit-overflow-scrolling: touch;
-}
-
-.keyword-dropdown::-webkit-scrollbar {
-  width: 6px;
-}
-
-.keyword-dropdown::-webkit-scrollbar-thumb {
-  background-color: var(--el-border-color-darker);
-  border-radius: 3px;
-}
-
-.keyword-dropdown::-webkit-scrollbar-track {
-  background-color: var(--el-border-color-lighter);
-}
-
-.filter-tags-container {
-  padding: 16px;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.filter-tag {
-  cursor: pointer;
-  transition: all 0.3s;
-  
-  &:hover {
-    transform: scale(1.05);
-  }
-}
-
-.filter-scrollbar {
-  height: 60vh;
-}
-
-.series-only-btn {
-  background: var(--el-fill-color-light);
-}
 </style>

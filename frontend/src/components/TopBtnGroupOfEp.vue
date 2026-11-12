@@ -1,6 +1,6 @@
 <template>
   <el-button-group class="btn-group">
-    <el-button type="info" style="flex: 1; height: 100%;" @click="$router.push('/')">
+    <el-button type="info" style="flex: 1; height: 100%;" @click="goBack">
       <el-icon size="large"><BackIcon /></el-icon>
     </el-button>
     <el-button :type="isCompleteDel ? 'danger' : 'warning'" @click="switchDelMode" style="flex: 1; height: 100%;">
@@ -59,7 +59,11 @@ const props = defineProps({
   previousSeries: { type: Function, required: true },
   nextSeries: { type: Function, required: true },
   seriesList: { type: Array, required: true },
+  // 信息架构（menu-ia-audit.md P0-3）：显式父级路由，不再写死 '/'
+  backTo: { type: [Object, String], default: () => ({ path: '/' }) },
 });
+
+const goBack = () => router.push(props.backTo);
 
 const searchKeyword = ref('');
 
@@ -86,17 +90,32 @@ const handleSeriesClick = (bookName) => {
 };
 </script>
 
-<style scoped>
+<style scoped lang="scss">
+@use '@/styles/breakpoints' as bp;
+
 .btn-group {
   display: flex;
   width: 100%;
   height: 100%;
+
+  /* 长系列名（实测 134 字符）必须能收缩，否则顶破 header 出横向滚动条 */
+  :deep(.el-dropdown) {
+    min-width: 0;
+  }
 }
 .book-name-btn {
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
   justify-content: flex-start;
+  min-width: 0;
+
+  /* EP 把按钮文案包在 <span>（inline-flex）里，省略号必须落在 span 上；button 自身的
+     text-overflow 对 flex 子项无效 */
+  :deep(span) {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
 }
 
 .is-active {
@@ -104,7 +123,7 @@ const handleSeriesClick = (bookName) => {
   color: var(--el-color-white);
 }
 
-@media (max-width: 768px) {
+@include bp.below(sm) {
   .btn-text {
     display: none;
   }
