@@ -1,3 +1,4 @@
+mod applog;
 mod webdav;
 
 /// Pass the configured proxy through to the HTTP client.
@@ -40,20 +41,60 @@ pub mod webdav_test_support {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    #[cfg(target_os = "android")]
-    {
-        android_logger::init_once(
-            android_logger::Config::default()
-                .with_max_level(log::LevelFilter::Debug)
-                .with_tag("RustRedViewer"),
-        );
-    }
-
     tauri::Builder::default()
         .setup(|app| {
+            use tauri::Manager;
+            // 落盘日志必须最先初始化：后面的任何 setup 失败、命令 panic 都要有记录。
+            // 目录解析失败绝不能「就不记了」——真机上出现过 rv.log 整个缺席（只有 java.log），
+            // 所以这里是一串兜底，并把每一步的失败原因写进 boot.txt 供下次取证。
+            let kotlin_dir = app_log_dir(app.handle());
+            let mut attempts: Vec<String> = Vec::new();
+            let mut chosen: Option<std::path::PathBuf> = None;
+            for (source, candidate) in [
+                ("kotlin:AppLogBridge.logDir", kotlin_dir.clone()),
+                ("tauri:app_log_dir", app.path().app_log_dir().map_err(|err| err.to_string())),
+                (
+                    "tauri:app_data_dir/logs",
+                    app.path().app_data_dir().map(|dir| dir.join("logs")).map_err(|err| err.to_string()),
+                ),
+            ] {
+                match candidate {
+                    Ok(dir) => {
+                        attempts.push(format!("{source} -> {}", dir.display()));
+                        if chosen.is_none() {
+                            chosen = Some(dir);
+                        }
+                    }
+                    Err(err) => attempts.push(format!("{source} -> ERR {err}")),
+                }
+            }
+            let dir = chosen.unwrap_or_else(|| {
+                let fallback = std::env::temp_dir().join("rv-logs");
+                attempts.push(format!("temp fallback -> {}", fallback.display()));
+                fallback
+            });
+            let report = format!(
+                "applog boot\nwhen: {}\nchosen: {}\n{}",
+                applog::now_text(),
+                dir.display(),
+                attempts.join("\n")
+            );
+            // boot.txt 先写（不依赖 logger 是否注册成功），这是「rv.log 缺席」的唯一线索。
+            let _ = std::fs::create_dir_all(&dir);
+            let _ = std::fs::write(dir.join("boot.txt"), &report);
+            applog::init(dir.clone());
+            // 若 Kotlin 目录与最终使用的目录不同，两边各留一份 boot.txt，避免只有一份在
+            // 分享快照覆盖不到的目录里。
+            if let Ok(other) = kotlin_dir {
+                if other != dir {
+                    let _ = std::fs::create_dir_all(&other);
+                    let _ = std::fs::write(other.join("boot.txt"), &report);
+                }
+            }
+            log::info!("applog 目录解析：\n{}", report);
+
             // An interrupted download leaves `.part` files behind; they are never served
             // and would otherwise accumulate silently.
-            use tauri::Manager;
             if let Ok(dir) = app.path().app_data_dir() {
                 let root = webdav::disk::cache_root(&dir);
                 if root.exists() {
@@ -76,10 +117,63 @@ pub fn run() {
             webdav_save_password,
             webdav_cache_summary,
             webdav_remove_chapter,
-            webdav_verify
+            webdav_verify,
+            set_reader_orientation,
+            reader_system_bars,
+            app_log_append,
+            app_log_tail,
+            app_log_clear,
+            app_log_export,
+            app_log_status
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running redViewer mobile");
+        .build(tauri::generate_context!())
+        .expect("error while building redViewer mobile")
+        .run(|_app, event| {
+            // 正常退出要留标记，否则下次启动无法区分「崩溃」和「用户关掉」。
+            if let tauri::RunEvent::Exit = event {
+                applog::mark_clean_exit();
+            }
+        });
+}
+
+/// Android 上把日志放在 `getExternalFilesDir/logs`：无需 root、无需 debuggable 即可
+/// `adb pull`，也是 FileProvider 分享的取源目录。
+#[cfg(target_os = "android")]
+fn app_log_dir(_app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
+    use jni::objects::{JObject, JValue};
+
+    let ctx = ndk_context::android_context();
+    let vm = unsafe { jni::JavaVM::from_raw(ctx.vm().cast()) }
+        .map_err(|err| format!("JavaVM: {err}"))?;
+    let mut env = vm
+        .attach_current_thread()
+        .map_err(|err| format!("attach: {err}"))?;
+    let activity = unsafe { JObject::from_raw(ctx.context().cast()) };
+
+    let class = find_app_class(&mut env, &activity, "AppLogBridge", "jsoneri/redviewer/mobile/AppLogBridge")?;
+    let class_ref = env
+        .new_global_ref(&class)
+        .map_err(|err| format!("global ref: {err}"))?;
+    let value = env
+        .call_static_method(
+            &class_ref,
+            "logDir",
+            "(Landroid/content/Context;)Ljava/lang/String;",
+            &[JValue::Object(&activity)],
+        )
+        .map_err(|err| format!("AppLogBridge.logDir: {err}"))?
+        .l()
+        .map_err(|err| format!("logDir 返回值不是对象: {err}"))?;
+    let path: String = env
+        .get_string(&value.into())
+        .map_err(|err| format!("读取 logDir 字符串: {err}"))?
+        .into();
+    Ok(std::path::PathBuf::from(path))
+}
+
+#[cfg(not(target_os = "android"))]
+fn app_log_dir(_app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
+    Err(String::from("非 Android 平台没有 AppLogBridge"))
 }
 
 #[tauri::command]
@@ -631,4 +725,422 @@ fn save_to_android_gallery(image_data: &[u8], filename: &str) -> Result<bool, St
 #[cfg(target_os = "ios")]
 fn save_to_ios_photos(_image_data: &[u8], _filename: &str) -> Result<bool, String> {
     Err("iOS 平台保存功能暂未实现".into())
+}
+
+#[cfg(target_os = "android")]
+/// The Kotlin object that owns the orientation call, in `android-custom/OrientationController.kt`.
+const ORIENTATION_CONTROLLER_CLASS: &str = "jsoneri/redviewer/mobile/OrientationController";
+#[cfg(target_os = "android")]
+/// JNI signature of `OrientationController.apply(activity: Activity, mode: Int): Int`.
+const ORIENTATION_APPLY_SIGNATURE: &str = "(Landroid/app/Activity;I)I";
+
+/// Lock the reader to one orientation and report the orientation the window actually got.
+///
+/// Neither Tauri/tao nor the Android WebView exposes orientation locking (evidence in
+/// `R1-ORIENTATION-DECISION.md`), so the request travels one level down: this command hands
+/// off to the `OrientationController` Kotlin object, which calls
+/// `Activity.setRequestedOrientation` and reads `Activity.requestedOrientation` back.
+///
+/// The read-back is why the return type is `Result<i32, _>`. On Android 16 (API 36) with a
+/// smallest width of at least 600dp, orientation requests are ignored *silently*: the setter
+/// does nothing and the getter keeps reporting the old value. Handing the actual value to the
+/// front end is what lets it show a "this device does not support locking" hint instead of
+/// presenting a lock that never took effect.
+/// Upper bound for waiting on a main-thread JNI result. The closures we schedule only
+/// touch the window / system bar / a log file — if the main looper cannot run one of
+/// them within seconds, the process is wedged anyway; an unbounded `recv()` would pin
+/// a tokio worker forever and leave the JS promise (and any UI spinner) unsettled.
+#[cfg(target_os = "android")]
+const MAIN_THREAD_RESULT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+
+#[tauri::command]
+async fn set_reader_orientation(app: tauri::AppHandle, mode: String) -> Result<i32, String> {
+    #[cfg(target_os = "android")]
+    {
+        let requested = orientation_mode_value(&mode);
+        log::info!("set_reader_orientation 收到 {mode:?} → 常量 {requested}");
+
+        // `Activity.setRequestedOrientation` touches the window, so it must run on the Android
+        // main thread, while this command runs on Tauri's async runtime. `run_on_main_thread`
+        // only schedules the closure, so the result comes back over a channel. Waiting is safe:
+        // the closure runs on the main thread, not on the runtime worker that is blocked here.
+        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+        app.run_on_main_thread(move || {
+            // A send error only means the caller gave up waiting; nothing to recover.
+            let _ = sender.send(apply_reader_orientation(requested));
+        })
+        .map_err(|err| format!("无法调度 Android 主线程: {err}"))?;
+
+        let result = receiver
+            .recv_timeout(MAIN_THREAD_RESULT_TIMEOUT)
+            .map_err(|err| format!("Android 主线程未在超时内返回方向结果: {err}"))?;
+        if let Err(err) = &result {
+            log::error!("set_reader_orientation 失败: {err}");
+        }
+        result
+    }
+
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (&app, &mode);
+        Err(String::from("屏幕方向锁定仅在 Android 上可用"))
+    }
+}
+
+/// Map a stored setting value onto the `ActivityInfo.SCREEN_ORIENTATION_*` constant that
+/// `Activity.setRequestedOrientation` expects.
+///
+/// `lock-portrait` / `lock-landscape` use `SENSOR_PORTRAIT` (7) / `SENSOR_LANDSCAPE` (6)
+/// rather than plain `PORTRAIT` (1) / `LANDSCAPE` (0), so a locked reader still works when the
+/// device is held upside down. The numbers are the ones `javap -constants` reports for
+/// `android-36` (see `R1-ORIENTATION-DECISION.md` §3). An unrecognised value degrades to
+/// `UNSPECIFIED` (-1), which is the `follow` behaviour.
+#[cfg(target_os = "android")]
+fn orientation_mode_value(mode: &str) -> i32 {
+    match mode {
+        "lock-portrait" => 7,
+        "lock-landscape" => 6,
+        "follow" => -1,
+        other => {
+            log::warn!("未知的阅读方向档位 {other:?}，按 follow 处理");
+            -1
+        }
+    }
+}
+
+/// Call `OrientationController.apply` and return the orientation it read back.
+///
+/// Must run on the Android main thread. `ndk-context` is initialised by tao's Android glue
+/// before `run()` is reached, so the `JavaVM` handle is already available.
+#[cfg(target_os = "android")]
+fn apply_reader_orientation(mode: i32) -> Result<i32, String> {
+    use jni::objects::{JObject, JValue};
+
+    let ctx = ndk_context::android_context();
+    let vm = unsafe { jni::JavaVM::from_raw(ctx.vm().cast()) }
+        .map_err(|err| format!("获取 JavaVM 失败: {err}"))?;
+    let mut env = vm
+        .attach_current_thread()
+        .map_err(|err| format!("附加当前线程到 JVM 失败: {err}"))?;
+
+    // `ndk-context` documents this handle as the `Context` the app was started with, which for
+    // a Tauri app is the `Activity`. It is checked rather than assumed: the JVM would only
+    // complain further in, after the request had already been recorded as attempted.
+    let activity = unsafe { JObject::from_raw(ctx.context().cast()) };
+    let is_activity = env
+        .is_instance_of(&activity, "android/app/Activity")
+        .map_err(|err| format!("判断 Android 上下文类型失败: {err}"))?;
+    if !is_activity {
+        return Err(String::from("Android 上下文不是 Activity，无法锁定屏幕方向"));
+    }
+
+    let class = find_app_class(
+        &mut env,
+        &activity,
+        "OrientationController",
+        ORIENTATION_CONTROLLER_CLASS,
+    )?;
+
+    // Pass a global reference so `call_static_method` does not resolve the class by name a
+    // second time, through the same loader that may have just missed it.
+    let class_ref = env
+        .new_global_ref(&class)
+        .map_err(|err| format!("创建类全局引用失败: {err}"))?;
+    let applied = env
+        .call_static_method(
+            &class_ref,
+            "apply",
+            ORIENTATION_APPLY_SIGNATURE,
+            &[JValue::Object(&activity), JValue::Int(mode)],
+        )
+        .and_then(|value| value.i())
+        .map_err(|err| {
+            if env.exception_check().unwrap_or(false) {
+                let _ = env.exception_clear();
+            }
+            format!("调用 OrientationController.apply 失败: {err}")
+        })?;
+
+    log::info!("阅读方向 {mode} → 回读 {applied}");
+    Ok(applied)
+}
+
+/// 取一个 App 自己的 Kotlin 类。
+///
+/// `FindClass` 走的是「当前 Java 帧的 ClassLoader」；native 线程 attach 上来时没有这个上下文，
+/// 因此先试 `FindClass`，再退回 Activity 自己的 `ClassLoader.loadClass`（两次都要清掉挂起的
+/// 异常，否则后续 JNI 调用会连带失败）。
+#[cfg(target_os = "android")]
+fn find_app_class<'local>(
+    env: &mut jni::JNIEnv<'local>,
+    activity: &jni::objects::JObject<'local>,
+    simple_name: &str,
+    slashed_name: &str,
+) -> Result<jni::objects::JClass<'local>, String> {
+    match env.find_class(slashed_name) {
+        Ok(class) => Ok(class),
+        Err(find_err) => {
+            if env.exception_check().unwrap_or(false) {
+                let _ = env.exception_clear();
+            }
+            load_app_class(env, activity, simple_name)
+                .map_err(|err| format!("查找 {slashed_name} 失败: {err}（FindClass: {find_err}）"))
+        }
+    }
+}
+
+#[cfg(target_os = "android")]
+fn load_app_class<'local>(
+    env: &mut jni::JNIEnv<'local>,
+    activity: &jni::objects::JObject<'local>,
+    simple_name: &str,
+) -> Result<jni::objects::JClass<'local>, String> {
+    use jni::objects::{JClass, JValue};
+
+    // Every JNI call below can leave a pending exception (ClassNotFoundException from
+    // `loadClass`, NoSuchMethodError from `getClassLoader` under minification). These
+    // helpers run on the Android main thread: returning with a pending exception throws
+    // it into the Java caller and hard-crashes instead of degrading to the `Err` string
+    // the TS side expects. Clear before every bail-out.
+    let activity_class = env
+        .call_method(activity, "getClass", "()Ljava/lang/Class;", &[])
+        .and_then(|value| value.l())
+        .map_err(|err| {
+            if env.exception_check().unwrap_or(false) {
+                let _ = env.exception_clear();
+            }
+            format!("调用 Activity.getClass 失败: {err}")
+        })?;
+    let loader = env
+        .call_method(activity_class, "getClassLoader", "()Ljava/lang/ClassLoader;", &[])
+        .and_then(|value| value.l())
+        .map_err(|err| {
+            if env.exception_check().unwrap_or(false) {
+                let _ = env.exception_clear();
+            }
+            format!("取 Activity 的 ClassLoader 失败: {err}")
+        })?;
+    let name = env
+        .new_string(format!("jsoneri.redviewer.mobile.{simple_name}"))
+        .map_err(|err| format!("构造类名失败: {err}"))?;
+    let loaded = env
+        .call_method(
+            loader,
+            "loadClass",
+            "(Ljava/lang/String;)Ljava/lang/Class;",
+            &[JValue::Object(&name)],
+        )
+        .and_then(|value| value.l())
+        .map_err(|err| {
+            // The expected failure path under release minify: ClassNotFoundException.
+            if env.exception_check().unwrap_or(false) {
+                let _ = env.exception_clear();
+            }
+            format!("ClassLoader.loadClass 失败: {err}")
+        })?;
+
+    // SAFETY: `ClassLoader.loadClass` returns a `java.lang.Class` instance.
+    Ok(unsafe { JClass::from_raw(loaded.into_raw()) })
+}
+
+// ===== 阅读器系统栏 + 落盘日志命令 =====
+
+#[cfg(target_os = "android")]
+/// The Kotlin object that owns the system-bar call, in `android-custom/ReaderWindow.kt`.
+const READER_WINDOW_CLASS: &str = "jsoneri/redviewer/mobile/ReaderWindow";
+#[cfg(target_os = "android")]
+/// JNI signature of `ReaderWindow.setStatusBarHidden(activity: Activity, hidden: Boolean): Int`.
+const READER_WINDOW_SIGNATURE: &str = "(Landroid/app/Activity;Z)I";
+
+/// 阅读器横屏沉浸：隐藏 / 恢复系统状态栏。
+///
+/// 为什么需要：rv-app 是 targetSdk 36 的 edge-to-edge 应用，Android 16 的横屏里状态栏仍然常驻，
+/// 直接压在 WebView 顶部 —— `100dvh` 里被它占掉一条，读者视角就是「画面又矮了一截」。
+/// 隐藏之后视口才等于屏幕；前端按返回值决定是否继续保留安全区 padding（0 = ROM 拒绝或抛异常，
+/// 此时必须保留，不能硬贴边）。
+///
+/// 返回 1 = 控制器调用成功；0 = 失败（前端保留安全区）。
+#[tauri::command]
+async fn reader_system_bars(app: tauri::AppHandle, hidden: bool) -> Result<i32, String> {
+    #[cfg(target_os = "android")]
+    {
+        // 同 `set_reader_orientation`：窗口操作只能在主线程做，结果用 channel 回传。
+        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+        app.run_on_main_thread(move || {
+            let _ = sender.send(apply_reader_system_bars(hidden));
+        })
+        .map_err(|err| format!("无法调度 Android 主线程: {err}"))?;
+
+        receiver
+            .recv_timeout(MAIN_THREAD_RESULT_TIMEOUT)
+            .map_err(|err| format!("Android 主线程未在超时内返回系统栏结果: {err}"))?
+    }
+
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (&app, hidden);
+        Err(String::from("系统栏控制仅在 Android 上可用"))
+    }
+}
+
+#[cfg(target_os = "android")]
+fn apply_reader_system_bars(hidden: bool) -> Result<i32, String> {
+    use jni::objects::{JObject, JValue};
+
+    let ctx = ndk_context::android_context();
+    let vm = unsafe { jni::JavaVM::from_raw(ctx.vm().cast()) }
+        .map_err(|err| format!("获取 JavaVM 失败: {err}"))?;
+    let mut env = vm
+        .attach_current_thread()
+        .map_err(|err| format!("附加当前线程到 JVM 失败: {err}"))?;
+    let activity = unsafe { JObject::from_raw(ctx.context().cast()) };
+
+    if !env
+        .is_instance_of(&activity, "android/app/Activity")
+        .map_err(|err| format!("判断 Android 上下文类型失败: {err}"))?
+    {
+        return Err(String::from("Android 上下文不是 Activity，无法控制系统栏"));
+    }
+
+    let class = find_app_class(&mut env, &activity, "ReaderWindow", READER_WINDOW_CLASS)?;
+    let class_ref = env
+        .new_global_ref(&class)
+        .map_err(|err| format!("创建类全局引用失败: {err}"))?;
+    let applied = env
+        .call_static_method(
+            &class_ref,
+            "setStatusBarHidden",
+            READER_WINDOW_SIGNATURE,
+            &[JValue::Object(&activity), JValue::Bool(hidden as u8)],
+        )
+        .and_then(|value| value.i())
+        .map_err(|err| {
+            if env.exception_check().unwrap_or(false) {
+                let _ = env.exception_clear();
+            }
+            format!("调用 ReaderWindow.setStatusBarHidden 失败: {err}")
+        })?;
+
+    log::info!("阅读器系统状态栏 hidden={hidden} → 结果 {applied}");
+    Ok(applied)
+}
+
+#[derive(serde::Deserialize)]
+struct AppLogEntry {
+    level: String,
+    message: String,
+}
+
+/// 前端日志桥接：一次 IPC 携带一批行，避免每行一次 invoke。
+///
+/// 文件 IO 命令必须 `async`：Tauri 在 Android 上把同步命令直接跑在 IPC 线程（= 主线程），
+/// `append_from_web` 的批量写 + 轮转清理会卡 UI；async 命令由 tauri 派发到异步运行时。
+#[tauri::command(async)]
+fn app_log_append(entries: Vec<AppLogEntry>) {
+    applog::append_from_web(entries.into_iter().map(|entry| (entry.level, entry.message)).collect());
+}
+
+/// 只读尾部：默认 400 行，上限 5000（一次读太多会卡住 WebView 的渲染线程）。
+#[tauri::command(async)]
+fn app_log_tail(max_lines: Option<usize>) -> String {
+    applog::tail(max_lines.unwrap_or(400).clamp(1, 5000))
+}
+
+#[derive(serde::Serialize)]
+struct AppLogStatus {
+    dir: Option<String>,
+    bytes: u64,
+    files: usize,
+    /// 保留策略随状态一起下发：前端不再自己写一份会漂移的数字。
+    retention_days: u64,
+    max_total_bytes: u64,
+    max_file_bytes: u64,
+    files_per_log: usize,
+}
+
+#[tauri::command(async)]
+fn app_log_status() -> AppLogStatus {
+    let policy = applog::policy();
+    AppLogStatus {
+        dir: applog::dir().map(|dir| dir.display().to_string()),
+        bytes: applog::current_bytes(),
+        files: applog::files().len(),
+        retention_days: policy.retention_days,
+        max_total_bytes: policy.max_total_bytes,
+        max_file_bytes: policy.max_file_bytes,
+        files_per_log: policy.files_per_log,
+    }
+}
+
+#[tauri::command(async)]
+fn app_log_clear() -> Result<String, String> {
+    applog::clear()?;
+    log::warn!("用户清空了落盘日志");
+    Ok(String::from("日志已清空"))
+}
+
+/// 导出 = 拼一份快照 + 拉起系统分享。日志在 App 私有目录里，普通用户没有文件管理器路径，
+/// 分享面板（微信/邮件/文件传输）是唯一不依赖 adb 的取走方式。
+#[tauri::command]
+async fn app_log_export(app: tauri::AppHandle) -> Result<String, String> {
+    let snapshot = applog::snapshot()?;
+    applog::prune_snapshots();
+    let display = snapshot.display().to_string();
+
+    #[cfg(target_os = "android")]
+    {
+        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+        let target = snapshot.clone();
+        app.run_on_main_thread(move || {
+            let _ = sender.send(share_log(&target));
+        })
+        .map_err(|err| format!("无法调度 Android 主线程: {err}"))?;
+        let message = receiver
+            .recv_timeout(MAIN_THREAD_RESULT_TIMEOUT)
+            .map_err(|err| format!("Android 主线程未在超时内返回分享结果: {err}"))??;
+        log::info!("日志快照 {display} 已交给分享面板: {message}");
+        Ok(message)
+    }
+
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = &app;
+        log::info!("日志快照已生成: {display}");
+        Ok(display)
+    }
+}
+
+#[cfg(target_os = "android")]
+fn share_log(path: &std::path::Path) -> Result<String, String> {
+    use jni::objects::{JObject, JValue};
+
+    let ctx = ndk_context::android_context();
+    let vm = unsafe { jni::JavaVM::from_raw(ctx.vm().cast()) }
+        .map_err(|err| format!("获取 JavaVM 失败: {err}"))?;
+    let mut env = vm
+        .attach_current_thread()
+        .map_err(|err| format!("附加当前线程到 JVM 失败: {err}"))?;
+    let activity = unsafe { JObject::from_raw(ctx.context().cast()) };
+
+    let class = find_app_class(&mut env, &activity, "AppLogBridge", "jsoneri/redviewer/mobile/AppLogBridge")?;
+    let class_ref = env
+        .new_global_ref(&class)
+        .map_err(|err| format!("创建类全局引用失败: {err}"))?;
+    let target = env
+        .new_string(path.display().to_string())
+        .map_err(|err| format!("构造日志路径失败: {err}"))?;
+    let message = env
+        .call_static_method(
+            &class_ref,
+            "share",
+            "(Landroid/app/Activity;Ljava/lang/String;)Ljava/lang/String;",
+            &[JValue::Object(&activity), JValue::Object(&target)],
+        )
+        .and_then(|value| value.l())
+        .map_err(|err| format!("调用 AppLogBridge.share 失败: {err}"))?;
+    let message: String = env
+        .get_string(&message.into())
+        .map_err(|err| format!("读取分享结果失败: {err}"))?
+        .into();
+    Ok(message)
 }

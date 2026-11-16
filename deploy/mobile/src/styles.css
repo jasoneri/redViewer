@@ -146,17 +146,22 @@ h2{font-size:18px;line-height:1.25}
 .reader.toolbar-bottom.mode-page.chrome-on,.reader.toolbar-bottom.mode-scroll.chrome-on{grid-template-rows:minmax(0,1fr) auto}
 .reader-topbar,.reader-settings-panel{--reader-chrome-glass-bg:linear-gradient(135deg,rgba(255,255,255,.18),rgba(255,255,255,.06) 42%,rgba(var(--primary-rgb),.16)),rgba(9,12,18,.58);--reader-chrome-glass-border:rgba(255,255,255,.16);--reader-chrome-glass-shadow:0 18px 44px rgba(0,0,0,.42),inset 0 1px 0 rgba(255,255,255,.2),inset 0 -1px 0 rgba(255,255,255,.06);--reader-chrome-glass-filter:blur(22px) saturate(1.45);--reader-chrome-glass-sheen:radial-gradient(circle at 16% 0%,rgba(255,255,255,.28),transparent 32%),linear-gradient(100deg,rgba(255,255,255,.16),transparent 36%,rgba(var(--primary-rgb),.18) 78%,transparent);--reader-settings-control-bg:linear-gradient(180deg,rgba(255,255,255,.08),rgba(255,255,255,.035)),rgba(9,12,18,.22);--reader-settings-control-border:rgba(255,255,255,.12);--reader-settings-control-active-bg:linear-gradient(145deg,rgba(246, 113, 77, 0.929),rgba(var(--primary-rgb),.24)),rgba(255,255,255,.1);--reader-settings-control-active-border:rgba(var(--primary-rgb),.72);--reader-settings-control-active-shadow:0 0 0 1px rgba(var(--primary-rgb),.22),0 8px 18px rgba(var(--primary-rgb),.14),inset 0 1px 0 rgba(255,255,255,.22)}
 .reader-topbar{position:relative;z-index:9;display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:8px;align-items:center;min-height:52px;overflow:hidden;border:1px solid var(--reader-chrome-glass-border);border-radius:18px;background:var(--reader-chrome-glass-bg);padding:5px;box-shadow:var(--reader-chrome-glass-shadow);backdrop-filter:var(--reader-chrome-glass-filter);-webkit-backdrop-filter:var(--reader-chrome-glass-filter)}
+/* 顶栏弱化（用户纠偏）：只覆盖 .reader-topbar 自身，不动 :147 的 --reader-chrome-glass-* 变量
+   ——那组变量与 .reader-settings-panel 共用，改变量会连带弱化设置面板。 */
+.reader-topbar{border-color:rgba(255,255,255,.06);background:linear-gradient(120deg,rgba(255,255,255,.06),rgba(9,12,18,.30) 58%,rgba(9,12,18,.20));box-shadow:0 6px 18px rgba(0,0,0,.18);backdrop-filter:blur(14px) saturate(1.15);-webkit-backdrop-filter:blur(14px) saturate(1.15)}
 .reader-topbar::before,.reader-settings-panel::after{content:"";position:absolute;inset:1px;border-radius:inherit;background:var(--reader-chrome-glass-sheen);opacity:.86;pointer-events:none}
 .reader-topbar > *,.reader-settings-panel > *{position:relative;z-index:1}
 .reader-top-title{display:grid;gap:2px;min-width:0}
 .reader-topbar strong,.reader-top-title span,.reader-book-source{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .reader-book-source{color:rgba(255,255,255,.52);font-size:10px;font-weight:600;line-height:1.2;letter-spacing:.02em;margin:0;padding:0;text-align:left}
-.reader-topbar strong{color:var(--text-bright);font-size:14px;font-weight:800;line-height:1.18;letter-spacing:.01em;text-shadow:0 1px 10px rgba(0,0,0,.55)}
+.reader-topbar strong{color:var(--text-bright);font-size:14px;font-weight:800;line-height:1.18;letter-spacing:.01em;text-shadow:0 1px 4px rgba(0,0,0,.35)}
 .reader-top-title span{color:rgba(255,255,255,.68);font-size:11px;font-weight:700;line-height:1.15;letter-spacing:.03em}
 .reader-topbar .reader-icon{flex:0 0 44px;min-width:44px;width:44px;min-height:44px;border-color:transparent;color:rgba(255,255,255,.88);background:transparent;box-shadow:none}
 .reader-topbar .reader-icon:focus-visible{border-color:transparent;color:var(--text-bright);background:transparent;outline:none;box-shadow:none}
 .reader-topbar .reader-icon svg{width:23px;height:23px;filter:drop-shadow(0 1px 5px rgba(0,0,0,.45))}
-.reader-settings-panel{position:absolute;top:60px;right:8px;left:auto;z-index:12;display:grid;inline-size:min(296px,calc(100% - 24px));gap:8px;border:1px solid var(--reader-chrome-glass-border);border-radius:18px;background:var(--reader-chrome-glass-bg);padding:8px;box-shadow:var(--reader-chrome-glass-shadow);backdrop-filter:var(--reader-chrome-glass-filter);-webkit-backdrop-filter:var(--reader-chrome-glass-filter);max-height:calc(100% - 120px);overflow:visible;transform-origin:top right;--reader-settings-tail-width:16px;--reader-settings-tail-height:9px;--reader-settings-tail-right:10px}
+.reader-settings-panel{position:absolute;top:60px;right:8px;left:auto;z-index:12;display:grid;grid-template-rows:minmax(0,1fr);inline-size:min(296px,calc(100% - 24px));gap:8px;border:1px solid var(--reader-chrome-glass-border);border-radius:18px;background:var(--reader-chrome-glass-bg);padding:8px;box-shadow:var(--reader-chrome-glass-shadow);backdrop-filter:var(--reader-chrome-glass-filter);-webkit-backdrop-filter:var(--reader-chrome-glass-filter);max-height:calc(100% - 120px);overflow:visible;transform-origin:top right;--reader-settings-tail-width:16px;--reader-settings-tail-height:9px;--reader-settings-tail-right:10px}
+/* RVSPREAD-R8: 滚动落在内层，panel 保持 overflow:visible，顶部玻璃箭头（top:-8px 的绝对定位子元素）才不被 scrollport 裁掉；max-height 仍在 panel 上，行轨 minmax(0,1fr) 给内层一个有界高度。 */
+.reader-settings-panel-scroll{display:grid;gap:8px;min-height:0;max-height:100%;overflow-y:auto}
 .reader-settings-panel::after{z-index:0}
 .reader-settings-panel-polygon-wrap{position:absolute;top:-8px;left:0;right:0;z-index:2;height:var(--reader-settings-tail-height);pointer-events:none}
 .reader-settings-panel-tail-fill{position:absolute;top:0;right:var(--reader-settings-tail-right);width:var(--reader-settings-tail-width);height:var(--reader-settings-tail-height);background:var(--reader-chrome-glass-bg);clip-path:polygon(50% 0,100% 100%,0 100%);backdrop-filter:var(--reader-chrome-glass-filter);-webkit-backdrop-filter:var(--reader-chrome-glass-filter)}
@@ -171,11 +176,19 @@ h2{font-size:18px;line-height:1.25}
 .reader-settings-heading strong{display:block;overflow:hidden;color:var(--text-bright);font-size:14px;line-height:1.15;letter-spacing:.04em;text-overflow:ellipsis;white-space:nowrap}
 .reader-settings-heading-icon{flex:0 0 auto;color:var(--accent)}
 .reader-settings-logo-slot{flex:0 0 56px;inline-size:56px;block-size:28px;pointer-events:none}
-.reader-settings-action-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}
-.reader-settings-action-card{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;min-width:0;min-height:48px;border-color:var(--reader-settings-control-border);border-radius:10px;color:rgba(255,255,255,.72);background:var(--reader-settings-control-bg);padding:6px 4px;font-size:12px;line-height:1.1;box-shadow:inset 0 1px 0 rgba(255,255,255,.08)}
-.reader-settings-action-card svg{width:18px;height:18px}
-.reader-settings-action-card span{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.reader-settings-action-card.active{border-color:var(--reader-settings-control-active-border);color:var(--text-bright);background:var(--reader-settings-control-active-bg);font-weight:800;box-shadow:var(--reader-settings-control-active-shadow)}
+/* 工具栏位置 / 阅读模式：组内互斥的两个纯图标按钮，不再占文字行高。
+   组外框是共用描边的胶囊，选中项用主色底，未选中保持透明（RVUX004：状态靠常驻图形 + 选中态表达）。 */
+/* 工具栏位置 / 阅读模式（+ 翻页模式下的阅读方向）图标互斥组：列数随组数自适应（滚动 2 组、翻页 3 组）。 */
+.reader-settings-action-grid{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:6px}
+.icon-only-switchBtn-group{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:2px;min-width:0;border:1px solid var(--reader-settings-control-border);border-radius:10px;background:var(--reader-settings-control-bg);padding:2px;box-shadow:inset 0 1px 0 rgba(255,255,255,.08)}
+.icon-only-switchBtn{display:inline-flex;align-items:center;justify-content:center;min-width:0;min-height:38px;border:1px solid transparent;border-radius:8px;color:rgba(255,255,255,.62);background:transparent;padding:0}
+.icon-only-switchBtn svg{width:20px;height:20px}
+.icon-only-switchBtn.active{border-color:var(--reader-settings-control-active-border);color:var(--text-bright);background:var(--reader-settings-control-active-bg);box-shadow:var(--reader-settings-control-active-shadow)}
+/* 读向标识的镜像份（左开）：rv-web slider-direction-icon 的 is-next-right 同款 scaleX(-1)。 */
+.reader-direction-icon-mirrored{transform:scaleX(-1)}
+/* 自动下滑/自动翻页：滑杆行首的纯图标播放键，尺寸与行高对齐，不额外占一行。 */
+.play-icon-only-btn{display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;inline-size:26px;block-size:26px;min-width:26px;min-height:26px;border:1px solid var(--reader-settings-control-border);border-radius:50%;color:var(--text-bright);background:var(--reader-settings-control-bg);padding:0}
+.play-icon-only-btn.active{border-color:var(--reader-settings-control-active-border);background:var(--reader-settings-control-active-bg);box-shadow:var(--reader-settings-control-active-shadow)}
 .drawer-action-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(0,1fr));gap:6px;min-width:0}
 .drawer-action-card{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;min-width:0;min-height:48px;border-radius:10px;color:var(--muted);background:var(--surface-ink-strong);padding:6px 4px;font-size:12px;line-height:1.1;text-align:center}
 .drawer-action-card svg{width:18px;height:18px;flex:0 0 auto}
@@ -214,18 +227,25 @@ h2{font-size:18px;line-height:1.25}
 .offline-conf-unit{border-left:1px solid var(--line)}
 .offline-conf-hours-input{inline-size:100%;text-align:center}
 .cgs-conf-save-path-group .cgs-conf-sync-btn{border-left:1px solid var(--line);background:var(--surface-ink-strong)}
-.reader-settings-toggle-row{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
-.reader-settings-toggle{display:flex;align-items:center;justify-content:flex-start;min-width:0;min-height:38px;border-color:var(--reader-settings-control-border);border-radius:10px;background:var(--reader-settings-control-bg);padding:7px 9px;text-align:left;box-shadow:inset 0 1px 0 rgba(255,255,255,.08)}
-.reader-settings-toggle span{max-width:100%;overflow:hidden;color:var(--text-bright);font-size:13px;font-weight:800;line-height:1.2;text-overflow:ellipsis;white-space:nowrap}
-.reader-settings-toggle.active{border-color:var(--reader-settings-control-active-border);background:var(--reader-settings-control-active-bg)}
-.reader-settings-toggle.active span{color:var(--text-bright)}
+/* 悬浮导航开关只在滚动模式渲染，是本行唯一控件 → 单列撑满整宽（翻页模式整行不存在）。 */
 .reader-settings-sliders{display:grid;gap:7px;border:1px solid var(--reader-settings-control-border);border-radius:12px;background:var(--reader-settings-control-bg);padding:8px;box-shadow:inset 0 1px 0 rgba(255,255,255,.08)}
 .reader-settings-slider{display:grid;gap:4px;min-width:0}
 .reader-settings-slider-header{display:flex;align-items:center;justify-content:space-between;gap:10px;min-width:0;color:var(--text-bright);font-size:13px;line-height:1.2}
+/* 播放键插在行首后，标题要吃满剩余宽度把数值顶到行尾，否则 space-between 会把标题推到中间。 */
+.reader-settings-slider-header .play-icon-only-btn + span{flex:1 1 auto;text-align:left}
 .reader-settings-slider-header span,.reader-settings-slider-header strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .reader-settings-slider-header span{min-width:0}
 .reader-settings-slider-header strong{flex:0 0 auto;color:var(--muted);font-size:12px;font-weight:800}
 .reader-settings-slider input{width:100%;min-height:24px;padding:0;accent-color:var(--accent)}
+.reader-settings-groups{display:grid;gap:7px;border:1px solid var(--reader-settings-control-border);border-radius:12px;background:var(--reader-settings-control-bg);padding:8px;box-shadow:inset 0 1px 0 rgba(255,255,255,.08)}
+.reader-settings-group{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:8px;min-width:0}
+.reader-settings-group-label{color:var(--text-bright);font-size:12px;font-weight:800;line-height:1.2;white-space:nowrap}
+.reader-settings-group-options{display:grid;gap:6px;min-width:0}
+.reader-settings-option{display:flex;align-items:center;justify-content:center;min-width:0;min-height:32px;border-color:var(--reader-settings-control-border);border-radius:9px;background:var(--reader-settings-control-bg);padding:4px 6px;box-shadow:inset 0 1px 0 rgba(255,255,255,.08)}
+.reader-settings-option span{max-width:100%;overflow:hidden;color:var(--text-bright);font-size:12px;font-weight:800;line-height:1.2;text-overflow:ellipsis;white-space:nowrap}
+.reader-settings-option.active{border-color:var(--reader-settings-control-active-border);background:var(--reader-settings-control-active-bg);box-shadow:var(--reader-settings-control-active-shadow)}
+/* RVSPREAD-R1: 方向锁定降级提示必须在界面可见（PRD R1「禁止静默无效」），不能只留在 logcat。 */
+.reader-settings-notice{margin:0;border:1px solid rgba(246,113,77,.55);border-radius:10px;background:rgba(246,113,77,.14);padding:6px 8px;color:var(--text-bright);font-size:12px;font-weight:700;line-height:1.3}
 .segmented{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
 .reader-setting-line{display:grid;grid-template-columns:repeat(auto-fit,minmax(0,1fr));gap:8px}
 .segmented button,.reader-setting-line button{min-width:0;min-height:42px;background:var(--surface-ink-strong)}
@@ -237,7 +257,8 @@ h2{font-size:18px;line-height:1.25}
 .reader-slider input{width:100%;min-height:30px;padding:0;accent-color:var(--accent)}
 .reader-stage{position:relative;min-height:0;overflow:hidden;border:0;border-radius:0;background:transparent}
 .reader.chrome-off .reader-stage{min-height:0}
-.reader-page-frame{position:relative;display:grid;place-items:center;width:100%;height:100%;min-height:0;overflow:hidden;touch-action:manipulation;background:linear-gradient(180deg,rgba(255,255,255,0.03),transparent 18%),var(--surface-ink)}
+/* RVLAY004: 帧高度链必须显式定义行轨——auto 行的内在尺寸计算会忽略子项百分比 max-height，横屏视口下图片被 overflow:hidden 裁成中间横带（SPREAD-FIT-PROBE 实测 844x390 可见率仅 21%，修复变体已验证全视口 100%） */
+.reader-page-frame{position:relative;display:grid;grid-template-rows:minmax(0,1fr);place-items:center;width:100%;height:100%;min-height:0;overflow:hidden;touch-action:manipulation;background:linear-gradient(180deg,rgba(255,255,255,0.03),transparent 18%),var(--surface-ink)}
 .reader-page-frame img{max-width:100%;max-height:100%;object-fit:contain;-webkit-user-drag:none;user-select:none}
 .reader.fit-width .reader-page-frame img{width:100%;height:auto;max-height:none}
 .reader-page-frame::before{content:"";position:absolute;inset:0;z-index:2;pointer-events:none;background:linear-gradient(180deg,rgba(255,255,255,0.04),transparent 14%),linear-gradient(0deg,rgba(0,0,0,0.14),transparent 18%)}
@@ -245,6 +266,13 @@ h2{font-size:18px;line-height:1.25}
 .reader-page-turn-bottom{z-index:0}
 .reader-page-turn-source-hidden{opacity:0}
 .reader-page-turn-canvas{position:absolute;inset:0;z-index:3;display:block;width:100%;height:100%;pointer-events:none}
+/* R5 双页：两槽等分。显式行轨与帧同因——auto 行会忽略子项 max-height 百分比，图片会被 overflow:hidden 裁成横带（见 RVLAY004 / SPREAD-FIT-PROBE） */
+.reader-page-sheet{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:minmax(0,1fr);width:100%;height:100%;min-height:0}
+.reader-page-slot{min-width:0;min-height:0;height:100%;overflow:hidden;display:grid;grid-template-rows:minmax(0,1fr);place-items:center}
+.reader-page-slot-empty{width:100%;height:100%;background:rgba(255,255,255,0.05)}
+/* R5 回落提示：宽度不足转单页时的一次性可见提示（禁止只打日志） */
+.reader-layout-notice{position:absolute;top:8px;left:50%;z-index:9;max-width:calc(100vw - 24px);padding:6px 12px;border:1px solid rgba(var(--primary-rgb),0.32);border-radius:999px;background:rgba(0,0,0,.72);color:#fff;font-size:12px;line-height:1.4;text-align:center;transform:translateX(-50%);backdrop-filter:blur(12px)}
+.reader.toolbar-top.chrome-on .reader-layout-notice{top:68px}
 .reader-scroll-progress{position:absolute;top:8px;right:4px;bottom:8px;z-index:6;width:4px;overflow:hidden;border-radius:999px;background:rgba(255,255,255,0.06);pointer-events:none}
 .reader.toolbar-top.chrome-on .reader-scroll-progress{top:68px}
 .reader.toolbar-bottom.chrome-on .reader-scroll-progress{bottom:68px}
@@ -285,7 +313,10 @@ h2{font-size:18px;line-height:1.25}
 .reader-page-indicator-row{display:grid;grid-template-columns:36px max-content 36px;align-items:center;gap:4px;max-width:100%}
 .reader-page-indicator button{flex:0 0 auto;min-width:36px;min-height:34px;border-color:var(--border-muted);background:var(--surface-black-glass-mid);padding-inline:8px;white-space:nowrap}
 .reader-page-indicator .reader-page-count{min-width:max-content;min-height:0;padding-block:4px;font-size:12px}
-.reader-page-indicator-pages button{min-height:0;padding-block:4px}
+/* R18：页码行与动作行统一 36×24（与 .reader-page-edge / 章节钮一致）——
+   动作行原本吃 :308 的 min-height:34px（36 高），压回 24 后指示器自然高减 12；
+   bottom:14 锚定不动 → count（在 pages 行）的 y 逐值不变。宽度（:308 min-width / :311）不在此覆盖。 */
+.reader-page-indicator-pages button,.reader-page-indicator-actions button{min-height:0;padding-block:4px}
 .reader-page-indicator .reader-page-edge,.reader-page-indicator .reader-page-settings,.reader-page-indicator .handle-saveBtn,.reader-page-indicator .handle-delBtn,.reader-page-indicator .handle-removeBtn{width:36px;min-width:36px;padding-inline:0}
 .handle-btn.handle-saveBtn,.reader-page-indicator .handle-btn.handle-saveBtn,.reader-floating-teachtip .handle-btn.handle-saveBtn,.cover-ops .handle-btn.handle-saveBtn{border-color:#00c853;color:#fff;background:#00c853}
 .handle-btn.handle-delBtn,.reader-page-indicator .handle-btn.handle-delBtn,.reader-floating-teachtip .handle-btn.handle-delBtn,.cover-ops .handle-btn.handle-delBtn{border-color:red;color:#fff;background:red}
@@ -294,6 +325,29 @@ h2{font-size:18px;line-height:1.25}
 .handle-btn.handle-delBtn:focus-visible,.reader-page-indicator .handle-btn.handle-delBtn:focus-visible,.reader-floating-teachtip .handle-btn.handle-delBtn:focus-visible,.cover-ops .handle-btn.handle-delBtn:focus-visible{border-color:red;color:#fff;background:red}
 .handle-btn.handle-removeBtn:focus-visible,.reader-page-indicator .handle-btn.handle-removeBtn:focus-visible,.reader-floating-teachtip .handle-btn.handle-removeBtn:focus-visible,.cover-ops .handle-btn.handle-removeBtn:focus-visible{border-color:orange;color:#fff;background:orange}
 .reader-page-indicator-pages .reader-page-edge svg{width:14px;height:14px}
+/* R18：动作行图标压到 14（默认 16 会把 24 高的按钮撑成 26）。 */
+.reader-page-indicator-actions button svg{width:14px;height:14px}
+/* R17 页码条展开后的章节导航行：扁平风，尺寸对齐 `.reader-page-edge`（36×24，icon 14 + padding-block 4 + 1px 边框），
+   红/蓝用 background（非 icon color），图标回到继承色。颜色绑动作不绑槽位（rtl 时左槽即「下一章」蓝）。
+   **定位：`position:absolute;top:100%` 脱离流** —— 指示器是 bottom 锚定 + grid 自然高，章节行若占流会把
+   页码行整体顶上去（加行前 t=387/隐藏后 t=427，差 40px）。脱流后指示器高度不变 ⇒ 页码行 rect 在
+   有/无章节行时逐值相同（CDP 判据）。代价：行落在指示器下缘之外，会越出 `.reader-page-frame` 下边 12px
+   （行高 24 + margin 2 − 既有 bottom 14），被 `overflow:hidden` 链（.reader-page-frame / .reader-stage / .reader）裁 12px。 */
+.reader-page-indicator .reader-page-indicator-chapters{position:absolute;top:100%;left:50%;transform:translateX(-50%);display:flex;gap:8px;justify-content:center;margin-top:2px}
+.reader-page-indicator .reader-page-indicator-chapters button{width:36px;min-width:36px;min-height:0;padding:4px 0}
+.reader-page-indicator .reader-chapter-nav.is-prev{background:rgba(229,72,77,.85)}
+.reader-page-indicator .reader-chapter-nav.is-next{background:rgba(59,130,246,.85)}
+.reader-page-indicator .reader-chapter-nav:disabled{opacity:.45}
+/* R17：章节行用 absolute top:100% 挂在指示器下方（count y 不变的前提），需要 26px 底部余量，
+   但指示器下缘距帧底只有 14px → 会越出 12px。指示器已由 rv-conflict 移出 frame（frame 仍负责裁
+   页面图），这里只把 stage 的裁切在展开态放开；`:has` 在设备浏览器 Chrome 110 支持。
+   不要改 .reader-page-frame 的 overflow（它裁页面图，fit-width 模式依赖它）。 */
+.reader:has(.reader-page-indicator.expanded) .reader-stage{overflow:visible}
+/* R17：章节行 absolute top:100% 越出 stage 12px，stage 之上只剩 .reader 会裁（实测 stage 底 = .reader 底，
+   grid 单行 + gap 0）。只在「页模式 + 指示器展开」时放开 .reader，且页面图仍由 .reader-page-frame 裁
+   （frame 的 overflow 一行不动）。.reader 高度 = 100dvh − safe − 16px，下方有 16px 余量承接这 12px 溢出。
+   加 mode-page 的原因：滚动模式没有页码条，放开 overflow 会让滚动内容在惯性滚动时越界露头。 */
+.reader.mode-page:has(.reader-page-indicator.expanded){overflow:visible}
 .reader-scroll-surface{position:absolute;inset:0;min-height:0;overflow:auto;background:linear-gradient(180deg,rgba(255,255,255,0.02),transparent 18%),var(--surface-ink);overscroll-behavior:contain;touch-action:pan-y;-webkit-overflow-scrolling:touch;scrollbar-gutter:stable;padding:8px 0 14px}
 .reader-scroll-surface img{display:block;width:auto;max-width:100%;min-height:180px;margin:0 auto 10px;object-fit:contain;-webkit-user-drag:none;user-select:none}
 .reader.fit-width .reader-scroll-surface img{width:100%}
@@ -1389,6 +1443,85 @@ position:absolute;right:10px;bottom:max(env(safe-area-inset-bottom),2px);max-hei
 .detail-workspace .detail-toolbar-button.tone-continue:focus-visible{border-color:rgba(var(--secondary-rgb),0.82);color:var(--paper-ink);background:var(--secondary)}
 /* === dev-ui-2-end === */
 
+/* === RV-DETAIL-LANDSCAPE (R11) === */
+/* 竖屏：包层只做分组，间距沿用原 .detail-workspace 的 8px → 视觉零变化（不写任何排版覆盖）。 */
+.detail-info-panel{display:grid;gap:8px;min-width:0}
+/* 只作用于 workspace 层的包层：`.detail-info-block` 同时也被 .detail-hero 内部使用
+   （styles.css:1056 有既有规则 gap:6px/align-content:start/min-height:100%），裸类名会把
+   hero 内块的 gap 6 覆盖成 8，破坏竖屏。限定祖先 .detail-info-panel 才是本批的包层。 */
+.detail-info-panel > .detail-info-block{display:grid;gap:8px;min-width:0}
+.detail-ep-panel{min-width:0}
+/* 横屏（含宽>高的一切宽度）：左 info、右 ep 两栏，各自独立纵向滚动。用媒体查询而非 JS——
+   旋转换向不重载 WebView，查询自动跟随，无需 orientationchange 监听（PRD R2 同一条纪律）。
+   高度：常态由本块下方的 flex 链给出（`.shell.detail-open .detail-workspace{height:100%}`）；
+   这里的 calc 只是 detail-open 缺失时的兜底，注意它只减 shell padding、没算 header 高度。 */
+@media (min-aspect-ratio:1/1){
+  /* 固定工具栏是 overlay（.detail-toolbar-wrap 为 position:fixed），不占网格行高；
+     横屏不再为它预留 :1406 的 84px。padding-bottom 归 0：底部留白由 `.shell.detail-open` 的 12px 提供。
+     高度常态由本块末尾的 flex 链给出，下面 calc 仅为 detail-open 缺失时的兜底。 */
+  .detail-workspace{grid-template-columns:minmax(280px,38vw) minmax(0,1fr);grid-template-rows:minmax(0,1fr);height:calc(100dvh - max(env(safe-area-inset-top),10px) - 82px - env(safe-area-inset-bottom));overflow:hidden;padding-bottom:0;column-gap:14px}
+  /* 左栏：内容超出一屏时允许滚动（用户第四版）：第三版为了「一屏放下」把 overflow 设成
+     hidden，但 389 高的横屏 + 180 宽封面（高 250）根本放不下，书名/信息/标签被直接裁掉
+     且无法查看 —— 裁切比滚动更糟。现在封面先缩小（见下），滚动只作兜底。 */
+  .detail-info-panel{grid-template-rows:minmax(0,1fr);min-height:0;padding-bottom:0;overflow-y:auto;overscroll-behavior:contain}
+  /* 只作用于 workspace 层包层（直接子代）：.detail-hero 内部也有 .detail-info-block（:1056），不能被波及 */
+  .detail-info-panel > .detail-info-block{align-content:start}
+  /* R11 二次细化（用户信息架构）：左栏纵向堆叠、全部左对齐。
+     JSX 不动（.detail-heading-row 在竖屏必须保留 copy 左 / actions 右的原 grid），
+     横屏用 display:contents 把它的孩子提升进 .detail-info-content 的 flex 列，再用 order 排序。 */
+  .detail-hero{grid-template-columns:minmax(0,1fr);position:relative}
+  .detail-cover-stack{justify-items:start}
+  /* 封面在横屏改「高度驱动」（用户第四版）：魅族21note 横屏 855×389，左栏可用高度约 339；
+     180 宽封面按 350/486 是 250 高（占 74%），下面只剩 ~90 给书名/信息/标签 → 大部分看不见。
+     改为先定高（46dvh，封顶 176），宽度由 aspect-ratio 反算（~127），按钮组 left 跟同一变量走，
+     不会像写死 180 那样错位。竖屏不受影响（本块只在横屏生效）。 */
+  .detail-hero{--detail-cover-h:min(40dvh,160px);--detail-cover-w:calc(var(--detail-cover-h) * 350 / 486)}
+  .detail-cover-frame{justify-self:start;width:auto;max-width:none;height:var(--detail-cover-h)}
+  .detail-info-content{display:flex;flex-direction:column;gap:6px}
+  .detail-heading-row{display:contents}
+  .detail-heading-copy{order:1}
+  .detail-info-meta{order:2;display:flex;flex-wrap:wrap;gap:6px;align-content:flex-start}
+  .detail-info-field{width:auto;white-space:nowrap}
+  /* 「标签:」用专属类名独占一行（不用 :last-child——无标签时最后一个 infoTile 会被迫整行） */
+  .detail-info-meta > .detail-info-field-tags{flex-basis:100%}
+  /* 操作按钮组脱流：封面右边界 + 10px（宽度来自 --detail-cover-w，与上面封面同一变量）。
+     top 取 22 而非 10：hero 在 ≥700px 的 `padding-block:12px`（:1278）让封面顶边 = hero.top + 12，
+     要满足「top ≈ 封面 top + 10」就是 12 + 10。绝对定位的 top 基准是 hero 的 padding box 顶边。
+     竖排后原来「按钮之间左边框」的分隔线改到上边，否则看起来像缺一条边。 */
+  .detail-heading-actions{position:absolute;top:calc(12px + 10px);left:calc(var(--detail-cover-w) + 10px);flex-direction:column;gap:6px}
+  .detail-heading-actions .icon-only + .icon-only{border-left:0;border-top:1px solid var(--line)}
+  /* 右列「被迫留下的空间」根因：.shell 的 82px tabbar 预留在横屏 detail 下空转（tabbar 不渲染）。
+     高度链必须用 flex 而不是写死 calc：micro-header 的高度随字体缩放/安全区变化（实测 workspace
+     top=42 = 10 padding + 32 header），只减 shell padding 的 calc 会让 workspace 越过视口 12px
+     并顶出 document 整滚。flex 让 workspace 直接吃「header 之后的剩余高度」，与 header 高度解耦。 */
+  /* :not(.view-reader) 防连带：从 detail 进入阅读器时 selectedBook 仍可能非空，
+     阅读器自己的 padding-bottom 是 max(env(safe-area-inset-bottom),8px)，不能被这里的 12px 覆盖。 */
+  .shell.detail-open:not(.view-reader){display:flex;flex-direction:column;height:100dvh;overflow:hidden;padding-bottom:max(env(safe-area-inset-bottom),12px)}
+  /* header 不参与伸缩（它在 .shell 里是唯一的另一个在流子项；drawer/modal/toast 都是 fixed/portal）。 */
+  .shell.detail-open > .micro-header{flex:0 0 auto}
+  /* app-main 吃满剩余高度；单行 minmax(0,1fr) 让 .detail-workspace 的 100% 有确定基准。 */
+  .shell.detail-open .app-main{flex:1 1 auto;min-height:0;grid-template-rows:minmax(0,1fr)}
+  .shell.detail-open .detail-workspace{height:100%}
+  /* 右列同口径 68px：内容底 ≤400，让开 418..450 的浮动工具栏并保住 ≥50px 余量。 */
+  .detail-ep-panel{min-height:0;padding-bottom:68px;overflow-y:auto;overscroll-behavior:contain}
+}
+
+/* === RV-READER-TOPBAR-OVERLAY (R14) === */
+/* 用户纠偏：横屏 480 高里顶栏吃 60px（52+8 gap，12.5%），翻页画面被迫压缩。
+   横屏改为 overlay：顶栏 absolute 覆盖在舞台上，不再占 grid 行高，行高回收 ~60px。
+   竖屏不在此媒体查询内 → 零改动（`.reader` 的 grid 行规则仍是 :144-146 原值）。 */
+@media (min-aspect-ratio:1/1){
+  .reader.mode-page.chrome-on,.reader.mode-scroll.chrome-on{grid-template-rows:minmax(0,1fr);gap:0}
+  .reader.toolbar-bottom.mode-page.chrome-on,.reader.toolbar-bottom.mode-scroll.chrome-on{grid-template-rows:minmax(0,1fr)}
+  /* overlay 本体：≤40px 高（min-height 38 + 上下 padding 3 与 34px 图标取大），深色渐变保证文字可读 */
+  .reader .reader-topbar{position:absolute;top:0;left:0;right:0;z-index:20;min-height:38px;padding:3px 6px;border-radius:0 0 14px 14px;border-top:0;background:linear-gradient(180deg,rgba(9,12,18,.72),rgba(9,12,18,.42) 70%,transparent)}
+  .reader .reader-topbar .reader-icon{min-height:34px;min-width:34px}
+  /* toolbar-bottom 时 overlay 贴底，不抢用户的工具栏位置偏好。
+     `bottom:0` 相对 .reader（position:relative）的 padding box → 落在 reader 底部；
+     圆角与渐变方向镜像（向下的深色阴影改为向上），否则贴底时渐变会「悬空」。 */
+  .reader.toolbar-bottom .reader-topbar{top:auto;bottom:0;border-radius:14px 14px 0 0;border-bottom:0;background:linear-gradient(0deg,rgba(9,12,18,.72),rgba(9,12,18,.42) 70%,transparent)}
+}
+
 /* === dev-ui-start === */
 /* T1 · micro-menu-strip 纵向拖动（ui-ux-pro-max 校正）：
    - touch-action:none 是纵拖生效的前提；manipulation/pan-y 会把手势交给页面滚动，
@@ -1456,3 +1589,62 @@ button.webdav-card-action.webdav-retry{border-color:var(--danger-outline-strong)
 button.webdav-card-action.webdav-read{border-color:var(--success-outline-strong);color:var(--success-text);background:var(--success-soft)}
 button.webdav-card-action:active{transform:translateY(1px)}
 /* === dev-ui-3-webdav-end === */
+
+/* === RVLAY006 全局沉浸：隐藏系统状态栏后，安全区只算一次 === */
+/* 背景：rv-app 是 targetSdk 36 的 edge-to-edge 应用，Android 16 的状态栏常驻在 WebView 顶部。
+   最初只在「横屏阅读器」隐藏它，结果 library / detail 仍被压掉一条，而且没法靠滚动绕过 ——
+   现在由 App 层对**所有视图**隐藏（顶部边缘下滑可临时唤出），成功后写 html[data-immersive="1"]；
+   没有这个属性时下面一条都不生效 —— 隐藏失败/ROM 拒绝时必须继续保留安全区，
+   否则顶栏会钻到状态栏底下。
+
+   关键事实：Android WebView 的 env(safe-area-inset-top) 只反映 display cutout、**不含状态栏**
+   （横屏实测 0）。所以原来 max(env,8px/10px) 里的 8/10 是假安全区，再加上 .app-main 的 8px、
+   .reader 的 calc 里又减一次，叠成「画面凭空矮 16px」。 */
+html[data-immersive='1'] .shell{padding-top:max(env(safe-area-inset-top),0px)}
+
+/* 阅读器：顶栏在横屏是 absolute overlay（:1510），顶部不需要预留；左右按刘海留边，最多 8px。
+   高度按内容盒算（安全区在 padding 里已经让过一次，calc 里再按同一口径减，绝不重复）。
+   844×390 无刘海实测：旧 390 − 8 − 8 − 16 = 358（91.8%）→ 新 390 − 0 − 0 − 16 = 374（95.9%）。
+   保留的 16px 是给页码条展开时章节行 12px 溢出用的（:341），不能省。 */
+html[data-immersive='1'] .shell.view-reader{
+  padding:max(env(safe-area-inset-top),0px) max(env(safe-area-inset-right),8px) 0 max(env(safe-area-inset-left),8px);
+}
+html[data-immersive='1'] .shell.view-reader .app-main{padding-top:0}
+html[data-immersive='1'] .shell.view-reader .reader{
+  height:calc(100dvh - max(env(safe-area-inset-top),0px) - max(env(safe-area-inset-bottom),0px) - 16px);
+}
+
+/* === 运行日志面板（自定义设置 → 运行日志） === */
+/* 只加日志面板需要的三个类：tail 是可滚动 <pre>，meta 是目录/大小的状态行，
+   app-crash-message 是错误边界给用户看的那一行。其余复用 modal / drawer-action 既有几何。 */
+/* min-width:0 + max-width:100% 是硬要求：<pre> 作为 .modal-body（display:grid）的 grid item，
+   默认 min-width:auto 会让一条超长 stack/URL 横向撑破 420px 弹窗；max-block-size 防止
+   200 行把 .locks-modal 顶到 85vh 上限后整窗滚动（tail 与页面抢同一个滚动条）。 */
+.app-log-tail{margin:0;min-width:0;max-width:100%;max-block-size:min(34dvh,240px);overflow:auto;overscroll-behavior:contain;border:1px solid var(--border-subtle-strong);border-radius:8px;background:var(--surface-ink-strong);padding:8px;color:var(--muted);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px;line-height:1.45;white-space:pre-wrap;overflow-wrap:anywhere;scrollbar-gutter:stable}
+.app-log-meta{margin:0;color:var(--muted);font-size:11px;line-height:1.4;overflow-wrap:anywhere}
+.app-crash-message{color:var(--danger-text);font-size:12px;overflow-wrap:anywhere}
+
+/* === 横屏 + 软键盘：筛选面板不再「缩成一坨」 === */
+/* 原逻辑只有一个方向：把面板抬到键盘上沿（`bottom + --tool-panel-keyboard-inset`），高度按
+   `visualViewport.height - 100px` 收紧。竖屏够用；但 855×389 的横屏里键盘吃掉 >50% 高度，
+   visualViewport.height 只剩 ~190，减掉 100px 的输入行预算 = 90px —— 面板只剩一条缝。
+   横屏改为：贴可视视口顶部（键盘在下，上方是空的），高度直接用 visibleHeight − 16；
+   输入行 sticky 在顶部，压缩状态下仍能随时改词。
+   为什么用 `:has(input:focus)` 而不是 JS 判断：adjustResize 模式下 innerHeight 与
+   visualViewport.height 同步缩小，keyboardInset 恒为 0，JS 根本算不出「键盘在场」。 */
+@media (min-aspect-ratio:1/1){
+  .tool-panel:has(input:focus){
+    top:8px;
+    bottom:auto;
+    max-height:calc(var(--tool-panel-visible-height,100dvh) - 16px);
+  }
+  .filter-panel:has(input:focus){
+    max-height:calc(var(--tool-panel-visible-height,100dvh) - 16px);
+  }
+  /* 压缩后 head 行先让位，把高度全部留给输入行与结果；关闭仍可用遮罩点击/返回键。 */
+  .filter-panel:has(input:focus) .tool-panel-head{display:none}
+  .filter-panel:has(input:focus) .filter-input-field{position:sticky;top:0;z-index:2;background:var(--surface-panel-strong)}
+  /* 关键词板不再自己滚（压缩时双层滚动很难用），交给面板统一滚。 */
+  .filter-panel:has(input:focus) .filter-keyword-board{max-height:none;overflow:visible}
+  .filter-panel:has(input:focus) .filter-empty-hint{min-height:0}
+}

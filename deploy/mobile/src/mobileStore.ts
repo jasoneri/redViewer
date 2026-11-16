@@ -37,6 +37,19 @@ export type LibraryResponse = {
 }
 
 import { invoke } from '@tauri-apps/api/core'
+import {
+  deleteConflicts,
+  loadConflict,
+  saveConflict,
+  type ConflictRecord,
+} from './reader-workspace/conflictStore'
+import {
+  advanceConflictAttempt,
+  decideAfterRetryLimit,
+  mergeConflict,
+  mergedNeedsRepush,
+  type ConflictAttemptState,
+} from './reader-workspace/progressConflict'
 
 export type Manifest = LibraryItem & {
   page_count: number
@@ -359,6 +372,51 @@ function fallbackUUID(): string {
   })
 }
 
+/**
+ * Structured non-2xx failure for the `api*` helpers.
+ *
+ * `message` is deliberately identical to the previous `${status} ${body}` text: eight
+ * call sites across `libraryCore` / `acquireCore` / `useAcquireWorkspaceController` /
+ * `useAppShellController` branch on that exact string (e.g. `isMissingMobileContract`),
+ * so reformatting it breaks contract detection chain-wide. New code must read `status`
+ * and `detail` instead of parsing `message`.
+ */
+export class ApiError extends Error {
+  readonly status: number
+  /**
+   * Parsed JSON body: FastAPI's `detail` payload when the envelope carries one (409s are
+   * `{"detail": {"code": "progress_conflict", "server_progress": ...}}`), the whole parsed
+   * body otherwise, `undefined` when the body is not JSON.
+   */
+  readonly detail: unknown
+
+  constructor(status: number, body: string, detail: unknown) {
+    super(`${status} ${body}`)
+    this.name = 'ApiError'
+    this.status = status
+    this.detail = detail
+  }
+}
+
+/** Parse an error body into the `detail` payload, tolerating non-JSON bodies. */
+function parseApiErrorDetail(body: string): unknown {
+  try {
+    const parsed: unknown = JSON.parse(body)
+    if (parsed !== null && typeof parsed === 'object' && 'detail' in parsed) {
+      return (parsed as { detail: unknown }).detail
+    }
+    return parsed
+  } catch {
+    return undefined
+  }
+}
+
+/** Read a failed response body once and wrap it in an `ApiError`. */
+async function toApiError(response: Response): Promise<ApiError> {
+  const body = await response.text()
+  return new ApiError(response.status, body, parseApiErrorDetail(body))
+}
+
 export async function apiGet<T>(
   backendUrl: string,
   path: string,
@@ -366,7 +424,7 @@ export async function apiGet<T>(
   signal?: AbortSignal,
 ): Promise<T> {
   const response = await fetch(buildUrl(backendUrl, path), signal ? { headers, signal } : { headers })
-  if (!response.ok) throw new Error(`${response.status} ${await response.text()}`)
+  if (!response.ok) throw await toApiError(response)
   return response.json() as Promise<T>
 }
 
@@ -381,7 +439,7 @@ export async function apiPost<T>(
     headers: { 'Content-Type': 'application/json', ...headers },
     body: JSON.stringify(body),
   })
-  if (!response.ok) throw new Error(`${response.status} ${await response.text()}`)
+  if (!response.ok) throw await toApiError(response)
   return response.json() as Promise<T>
 }
 
@@ -396,7 +454,7 @@ export async function apiPut<T>(
     headers: { 'Content-Type': 'application/json', ...headers },
     body: JSON.stringify(body),
   })
-  if (!response.ok) throw new Error(`${response.status} ${await response.text()}`)
+  if (!response.ok) throw await toApiError(response)
   return response.json() as Promise<T>
 }
 
@@ -411,7 +469,7 @@ export async function apiPatch<T>(
     headers: { 'Content-Type': 'application/json', ...headers },
     body: JSON.stringify(body),
   })
-  if (!response.ok) throw new Error(`${response.status} ${await response.text()}`)
+  if (!response.ok) throw await toApiError(response)
   return response.json() as Promise<T>
 }
 
@@ -421,7 +479,7 @@ export async function apiDelete<T>(
   headers: Record<string, string> = {},
 ): Promise<T> {
   const response = await fetch(buildUrl(backendUrl, path), { method: 'DELETE', headers })
-  if (!response.ok) throw new Error(`${response.status} ${await response.text()}`)
+  if (!response.ok) throw await toApiError(response)
   return response.json() as Promise<T>
 }
 
@@ -566,20 +624,164 @@ export async function syncProgress(backendUrl: string, progress: Progress): Prom
   await txStore(QUEUE_STORE, 'readwrite', (store) => store.delete(progressKey(progress.book, progress.ep)))
 }
 
-export async function syncPendingProgress(backendUrl: string): Promise<{ synced: number; failed: number }> {
+/** Replay outcome of one `syncPendingProgress` pass — the app shell reports it (PRD R9 双重静默). */
+export type ProgressReplayResult = {
+  synced: number
+  failed: number
+  /** 409 conflicts recorded below the retry ceiling; the queue row stays replayable. */
+  conflicts: number
+  /** Conflicts given up after the ceiling (server kept moving) or a lost clamped repush. */
+  abandoned: number
+}
+
+/**
+ * 409 triple check (PRD R9): `status === 409` AND `detail.code === 'progress_conflict'`
+ * AND a numeric `server_progress.updated_at`. Only a genuine progress conflict may enter
+ * the state machine; anything else (CGS `job_running`, 400s, dirty bodies) keeps the
+ * plain `failed` path. Reading `ApiError.detail` — never the `message` text.
+ */
+export function conflictServerProgress(error: unknown): Progress | null {
+  if (!(error instanceof ApiError) || error.status !== 409) return null
+  const detail = error.detail
+  if (!detail || typeof detail !== 'object') return null
+  const payload = detail as { code?: unknown; server_progress?: Partial<Progress> | null }
+  if (payload.code !== 'progress_conflict') return null
+  const server = payload.server_progress
+  if (!server || typeof server.updated_at !== 'number') return null
+  return server as Progress
+}
+
+/**
+ * Record / advance one genuine 409 conflict for a queued row.
+ *
+ * Below the retry ceiling the queue row is never touched (PRD R9 "队列行不丢"): only the
+ * attempt bookkeeping and the merged row (`mergeConflict`) land in the conflict store.
+ * At the ceiling, `decideAfterRetryLimit` splits give-up vs a single clamped repush.
+ */
+async function trackProgressConflict(
+  backendUrl: string,
+  local: Progress,
+  server: Progress,
+  ownDeviceId: string,
+): Promise<'wait' | 'repushed' | 'abandoned'> {
+  const key = progressKey(local.book, local.ep)
+  const existing = await loadConflict(key)
+  // `loadConflict` returns the whole `ConflictRecord` (payload/local/server/note/…) or
+  // `undefined`, while `advanceConflictAttempt` takes only the attempt bookkeeping shape —
+  // map explicitly; `undefined` becomes `null`, i.e. "first conflict → attempt 1".
+  const previous: ConflictAttemptState | null = existing
+    ? { attempts: existing.attempts, last_server_updated_at: existing.last_server_updated_at }
+    : null
+  const plan = advanceConflictAttempt(previous, server)
+  const merge = mergeConflict(local, server, ownDeviceId)
+
+  const record = (patch: Partial<ConflictRecord>): ConflictRecord => ({
+    key,
+    book: local.book,
+    ep: local.ep,
+    kind: 'conflict',
+    payload: merge.merged,
+    local,
+    server,
+    needs_repush: mergedNeedsRepush(merge.merged, server),
+    note: merge.note,
+    attempts: plan.attempts,
+    last_server_updated_at: plan.last_server_updated_at,
+    first_seen_at: existing?.first_seen_at ?? Date.now(),
+    ...patch,
+  })
+
+  if (!plan.exhausted) {
+    await saveConflict(record({}))
+    return 'wait'
+  }
+
+  const decision = decideAfterRetryLimit(plan.serverMoved, local, server, merge.merged)
+  if (decision.action === 'give-up') {
+    // Another device is actively advancing: stop auto-retrying and keep both rows in the
+    // conflict record for the UI. The queue row is dropped so future replays stop re-
+    // hitting the same 409; its content lives on as `record.local`.
+    await saveConflict(
+      record({ kind: 'give-up', note: `${merge.note} | give-up: server moved between replay attempts` }),
+    )
+    await txStore(QUEUE_STORE, 'readwrite', (store) => store.delete(key))
+    return 'abandoned'
+  }
+
+  // Server row static but the merge verdict adopted it (same-device newer session, LWW,
+  // full tie — mergedNeedsRepush is false): repushing the loser would only undo the
+  // verdict. Close the conflict with the merged row; the server already holds that data.
+  if (decision.action === 'server-won') {
+    await saveConflict(record({ kind: 'give-up', payload: decision.next, needs_repush: false }))
+    await txStore(QUEUE_STORE, 'readwrite', (store) => store.delete(key))
+    return 'abandoned'
+  }
+
+  // Server row static and the local side won the merge → the local clock lags. Repush
+  // exactly once with `updated_at` clamped to the server row (backend compares strictly
+  // `>`, so equality passes). Never refresh to `Date.now()`.
+  await saveConflict(record({ payload: decision.next, needs_repush: true }))
+  try {
+    await apiPost(backendUrl, '/mobile/progress', decision.next)
+    await txStore(QUEUE_STORE, 'readwrite', (store) => store.delete(key))
+    try {
+      // A clean push closes the conflict; cleanup must not turn success into failure.
+      await deleteConflicts([key])
+    } catch {
+      // Side table leftover is harmless compared to losing the replay result.
+    }
+    return 'repushed'
+  } catch (error) {
+    if (conflictServerProgress(error)) {
+      // The server moved between decision and repush — give up instead of looping.
+      await saveConflict(
+        record({ kind: 'give-up', payload: decision.next, note: `${merge.note} | give-up: clamped repush lost the race` }),
+      )
+      await txStore(QUEUE_STORE, 'readwrite', (store) => store.delete(key))
+      return 'abandoned'
+    }
+    // Network/storage failure: the queue row survives for the next replay.
+    return 'wait'
+  }
+}
+
+export async function syncPendingProgress(backendUrl: string): Promise<ProgressReplayResult> {
   const rows = await txStore<(Progress & { key: string })[]>(QUEUE_STORE, 'readonly', (store) => store.getAll())
+  if (!rows.length) return { synced: 0, failed: 0, conflicts: 0, abandoned: 0 }
+  const ownDeviceId = ensureDeviceId()
   let synced = 0
   let failed = 0
+  let conflicts = 0
+  let abandoned = 0
   for (const row of rows) {
     const { key: _key, ...progress } = row
     try {
       await syncProgress(backendUrl, progress)
       synced += 1
-    } catch {
-      failed += 1
+      // A clean push makes any leftover conflict record for this chapter pointless.
+      try {
+        await deleteConflicts([progressKey(progress.book, progress.ep)])
+      } catch {
+        // Side table cleanup is best-effort; the replay result must not depend on it.
+      }
+    } catch (error) {
+      const server = conflictServerProgress(error)
+      if (!server) {
+        failed += 1
+        continue
+      }
+      try {
+        const outcome = await trackProgressConflict(backendUrl, progress, server, ownDeviceId)
+        if (outcome === 'repushed') synced += 1
+        else if (outcome === 'abandoned') abandoned += 1
+        else conflicts += 1
+      } catch {
+        // A conflict-store failure must not abort the replay or surface as offline.
+        failed += 1
+      }
     }
   }
-  return { synced, failed }
+  return { synced, failed, conflicts, abandoned }
 }
 
 /** The single abort shape this module throws, so callers can test it without string matching. */
@@ -800,6 +1002,13 @@ export async function deleteCachedItem(item: CachedItem): Promise<void> {
     })
   }
 
+  // Ghost-row guard (PRD R9): the chapter's conflict record must go with the cache entry.
+  try {
+    await deleteConflicts([readCleanupKey])
+  } catch {
+    // Side table: cleanup failure must not abort the user's deletion.
+  }
+
   await forgetWebdavChapter(item.id)
 
   const completedAt = loadOfflineReadCleanupCompletedAt()
@@ -840,6 +1049,12 @@ export async function clearOfflineCache(): Promise<OfflineCacheClearSummary> {
       stores[QUEUE_STORE].delete(key)
     }
   })
+  // Ghost-row guard (PRD R9): drop the conflict records of every cleared chapter too.
+  try {
+    await deleteConflicts(cachedItems.map((item) => progressKey(item.book, item.ep)))
+  } catch {
+    // Side table: cleanup failure must not abort the whole-cache clear.
+  }
   saveOfflineReadCleanupCompletedAt({})
   return { removed_item_count: cachedItems.length }
 }
@@ -882,6 +1097,13 @@ export async function cleanupExpiredOfflineReadCache(
     if (completedTime > cutoff) continue
 
     await deleteCachedItem(item)
+    // `deleteCachedItem` already clears the conflict record; repeat idempotently so this
+    // path stays ghost-free even if that helper changes (PRD R9).
+    try {
+      await deleteConflicts([key])
+    } catch {
+      // Side table: cleanup failure must not abort the scheduled cleanup.
+    }
     removedIds.push(item.id)
     delete completedAt[key]
     completedAtChanged = true

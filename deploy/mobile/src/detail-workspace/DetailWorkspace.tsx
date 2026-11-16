@@ -1,5 +1,5 @@
 import { Image, Tag } from 'antd'
-import { ArrowLeft, BellPlus, BookOpen, ChevronsLeft, ChevronsRight, Download, LoaderCircle, Trash2 } from 'lucide-react'
+import { BellPlus, BookOpen, ChevronsLeft, ChevronsRight, Download, LoaderCircle, Trash2 } from 'lucide-react'
 import { CustomIcon } from '../icons/CustomIcon'
 import { renderCoverOverlayTag, type CoverOverlayTag } from '../shared/Cover'
 import { NativeSelectMenu } from '../shared/NativeDropdownMenu'
@@ -92,7 +92,7 @@ function DetailToolbar({
     <div className="detail-toolbar-wrap">
       <div className="detail-toolbar-row btn-group" aria-label="系列导航与模式">
         <button className="detail-toolbar-button tone-info" type="button" onClick={detailActions.backToShelf} aria-label="返回书架">
-          <ArrowLeft size={17} />
+          <CustomIcon name="refundBack" size={17} />
         </button>
         {continueReadingItem && (
           <button
@@ -248,7 +248,7 @@ function DetailHero({
               </div>
             ))}
             {detailView.meta.tags.length > 0 && (
-              <div className="tag-container field-name detail-info-field">
+              <div className="tag-container field-name detail-info-field detail-info-field-tags">
                 <span className="detail-info-label">标签:</span>
                 <span className="tags detail-info-values">
                   {detailView.meta.tags.map((tag) => (
@@ -305,13 +305,23 @@ export function DetailWorkspace({
 
   return (
     <section className="detail-workspace">
-      <DetailToolbar detailView={detailView} detailActions={detailActions} />
-      <DetailHero detailView={detailView} detailSelectors={detailSelectors} detailActions={detailActions} />
+      {/* R11：横屏下左右两栏由 CSS 媒体查询决定（.detail-info-panel / .detail-ep-panel），竖屏仍是单列堆叠。 */}
+      <div className="detail-info-panel">
+        <DetailToolbar detailView={detailView} detailActions={detailActions} />
+        {/* R11 横屏：.detail-info-block 在列内撑满并 space-between 分布（hero 居上、操作区贴底），
+            避免右列填满后左列底部留一大片空白。竖屏由基础 gap:8px 保持原有间距。 */}
+        <div className="detail-info-block">
+          <DetailHero detailView={detailView} detailSelectors={detailSelectors} detailActions={detailActions} />
+          {selectedBook.kind === 'single' && (
+            <SingleBookActions detailView={detailView} detailActions={detailActions} />
+          )}
+        </div>
+      </div>
 
-      {selectedBook.kind === 'single' ? (
-        <SingleBookActions detailView={detailView} detailActions={detailActions} />
-      ) : (
-        <EpisodePanel detailView={detailView} detailSelectors={detailSelectors} detailActions={detailActions} />
+      {selectedBook.kind !== 'single' && (
+        <div className="detail-ep-panel">
+          <EpisodePanel detailView={detailView} detailSelectors={detailSelectors} detailActions={detailActions} />
+        </div>
       )}
     </section>
   )

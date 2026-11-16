@@ -6,7 +6,7 @@
   "build": {
     "beforeDevCommand": "",
     "beforeBuildCommand": "npm run build",
-    "devUrl": "http://192.168.230.1:5150",
+    "devUrl": "http://localhost:5150",
     "frontendDist": "../dist"
   },
   "app": {

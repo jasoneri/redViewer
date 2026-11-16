@@ -1,5 +1,5 @@
 import { invoke } from '@tauri-apps/api/core'
-import { createElement, useEffect, useRef, useState } from 'react'
+import { createElement, useEffect, useMemo, useRef, useState } from 'react'
 import type { AppState } from './useAppState'
 import { useMobileWorkspaceLifecycleModel } from './useAppWorkspaceLifecycle'
 import { useMicroHeaderStatus } from './useMicroHeaderStatus'
@@ -24,8 +24,10 @@ import { AcquireDrawerSettings } from '../acquire-workspace/AcquireWorkspace'
 import { useMobileAcquireModel } from '../acquire-workspace/useMobileAcquireModel'
 import type { RvAgentSuccessTarget } from '../acquire-workspace/acquireTypes'
 import type { ReaderWorkspaceProps } from '../reader-workspace/ReaderWorkspace'
-import { READER_PAGE_FLIP_DURATION_BOUNDS, readerIntervalTimeBoundsForMode } from '../reader-workspace/readerCore'
+import { READER_PAGE_FLIP_DURATION_BOUNDS, readerGutterOffsetPx, readerIntervalTimeBoundsForMode, resolveNeighborAvailability } from '../reader-workspace/readerCore'
 import { useMobileReaderRuntimeModel } from '../reader-workspace/useReaderRuntime'
+import { useReaderSpread } from '../reader-workspace/useReaderSpread'
+import type { ImgType } from '../reader-workspace/spreadPages'
 import { useMobileShelfModel } from '../library-workspace/useMobileShelfModel'
 import { WebdavDrawerSettings, useWebdavController } from '../webdav-workspace/WebdavWorkspace'
 import {
@@ -227,9 +229,10 @@ export function useMobileAppModel(appState: AppState, options?: { onRootSecretSa
     filesystemBusy, filesystemExpandedKeys, filesystemTree,
     multiCheckMode, openOpsId, pageIndex, pathBusy, pathSegments,
     readerAutoScrolling, readerChromeVisible, readerFit, readerFloatingControlPosition,
-    readerMaxScrollTop, readerMode, readerPageFlip,
+    readerImgTypes: readerImgTypeProbes,
+    readerMaxScrollTop, readerMode, readerOrientationNotice, readerPageFlip,
     readerPageJumpOpen, readerPages, readerReturnView,
-    readerScrollRenderNonce, readerScrollTop, readerSettings, readerSettingsOpen,
+    readerScrollRenderNonce, readerScrollTop, readerShelfSource, readerSettings, readerSettingsOpen,
     rootSecretAuthorized, rootSecretConfigured, rootSecretDraft, rootSecretHelpOpen, rvAgentExpandedToolId, rvAgentHistoryOpen, rvAgentModelHelpOpen, rvAgentPreferenceOpen, rvAgentRepair, scrollReaderRef, selectedBook,
     subscribeSheetOpen, toolMenuOpen,
     setAuthorAvatarSrc,
@@ -253,7 +256,20 @@ export function useMobileAppModel(appState: AppState, options?: { onRootSecretSa
     toast,
   } = useToastController()
 
-  const readerRuntime = useMobileReaderRuntimeModel(appState)
+  // PRD R4：数组长度 = 图数，未探测/探测失败的位一律 'normal'（稀疏数组按索引补齐）。
+  // 探测结果由 runtime.probeReaderImage 在 img onLoad 时写入 readerImgTypes；位置锚点始终是 imagePageIndex。
+  const readerImgTypes = useMemo<ImgType[]>(
+    () => Array.from({ length: readerPages.length }, (_, index) => readerImgTypeProbes[index] ?? 'normal'),
+    [readerImgTypeProbes, readerPages.length],
+  )
+  const readerSpread = useReaderSpread({
+    imgTypes: readerImgTypes,
+    pageLayout: readerSettings.pageLayout,
+    pageOffset: readerSettings.pageOffset,
+    readingDirection: readerSettings.readingDirection,
+    imagePageIndex: pageIndex,
+  })
+  const readerRuntime = useMobileReaderRuntimeModel(appState, readerSpread)
   const appShellController = useMobileAppShellControllerModel(appState, show, { onRootSecretSaved: options?.onRootSecretSaved })
   const {
     authorizeStoredRootSecret,
@@ -359,6 +375,8 @@ export function useMobileAppModel(appState: AppState, options?: { onRootSecretSa
     cachedComplete,
     cachedPages,
     closeDoujinTagPanel,
+    filteredLibraryShelf,
+    filteredOfflineShelf,
     openCgsTagPanel,
     openDrawerTab,
     openReaderNeighbor,
@@ -368,6 +386,34 @@ export function useMobileAppModel(appState: AppState, options?: { onRootSecretSa
     selectDoujinTag,
     shelfWorkspace,
   } = shelfModel
+
+  /**
+   * R17：章节邻居可用性——与 `useLibraryReaderActions.findReaderNeighbor` 同源同序：
+   * series 看当前 ep 在 `episodes` 里的前后，single 看当前书在「单本列表」里的前后；
+   * 列表来源跟随 `readerShelfSource`（在线/离线）。判定放在这里而不是 runtime：
+   * runtime 在 shelfModel 之前创建（本文件 :272 vs :349），拿不到书架数据。
+   */
+  const readerNeighborAvailability = useMemo(() => {
+    if (!activeItem) return { hasPrevChapter: false, hasNextChapter: false }
+    const source = readerShelfSource === 'downloads' ? filteredOfflineShelf : filteredLibraryShelf
+    const currentBook = source.find((book) => (
+      book.kind === 'single'
+        ? book.book === activeItem.book && book.ep === activeItem.ep
+        : book.book === activeItem.book && book.episodes.some((episode) => episode.ep === activeItem.ep)
+    ))
+    if (currentBook?.kind === 'series') {
+      return resolveNeighborAvailability(
+        currentBook.episodes.map((episode) => episode.ep),
+        activeItem.ep,
+      )
+    }
+    // 单本：findReaderNeighbor 用 `book === activeItem.book && ep === activeItem.ep` 定位，
+    // 这里用同一复合键构造列表，避免同名不同书串位。
+    return resolveNeighborAvailability(
+      source.filter((book) => book.kind === 'single').map((book) => `${book.book}\u0000${book.ep}`),
+      `${activeItem.book}\u0000${activeItem.ep}`,
+    )
+  }, [activeItem, filteredLibraryShelf, filteredOfflineShelf, readerShelfSource])
   async function openAcquireSuccessTarget(target: RvAgentSuccessTarget) {
     const latestShelf = target.kind === 'detail' ? await refreshLibrary(backendUrl, sort, false, false, true) : shelf
     const targetBook = latestShelf.find((book) => book.id === target.shelfBookId)
@@ -478,9 +524,11 @@ export function useMobileAppModel(appState: AppState, options?: { onRootSecretSa
 
   const readerWorkspaceProps: ReaderWorkspaceProps | null = activeReaderItem ? {
     activeItem: activeReaderItem,
+    // PRD R2/R5：翻页模式的页码是**页索引**口径（页脚总页数 = pageList.length，不得用图数推算）；
+    // 滚动模式仍是百分比，逐字不变。
     activeProgress: readerMode === 'scroll'
       ? `${Math.round(readerMaxScrollTop > 0 ? clamp((readerScrollTop / readerMaxScrollTop) * 100, 0, 100) : 0)}%`
-      : `${pageIndex + 1} / ${Math.max(readerPages.length || activeReaderItem.page_count, 1)}`,
+      : `${readerSpread.currentPage + 1} / ${Math.max(readerSpread.pageTotal, 1)}`,
     pageIndex,
     readerAutoScrolling,
     readerChromeVisible,
@@ -494,17 +542,41 @@ export function useMobileAppModel(appState: AppState, options?: { onRootSecretSa
     readerScrollTop,
     readerSettings,
     readerSettingsOpen,
+    // R5/R6：页表 + 布局 + 方向模型的单一来源（rv-conflict 的渲染层只读它，不重复调用 hook）
+    readerSpread,
+    // R15：中缝间距由档位换算成 px（-12/0/12/24），渲染层只读数值，不做档位语义判断。
+    readerGutterOffsetPx: readerGutterOffsetPx(readerSettings.gutterSpacingSteps),
     readerIntervalTimeBounds: readerIntervalTimeBoundsForMode(readerMode),
     readerPageFlipDurationBounds: READER_PAGE_FLIP_DURATION_BOUNDS,
     readerFloatingControlPosition,
     readerToolbarVisible: readerChromeVisible,
+    // R16 兜底：常隐模式下进入阅读器/换章时收起顶栏（rv-conflict 的 effect 调用它；
+    // 传 false 只清定时器 + 置不可见，不会触发 3s 自动收起逻辑）。
+    setReaderToolbarVisible: readerRuntime.setReaderToolbarVisible,
+    // R16 交互重置：顶栏容器 capture 阶段上报 → runtime 重设 3s 自动收起窗口
+    onReaderChromeInteraction: readerRuntime.noteReaderChromeInteraction,
+    // 设置面板的图标互斥组/纯图标播放键去掉了常驻文字，档位说明走全局 toast（RVUX004）。
+    showReaderSettingsToast: (text) => show('ok', text),
+    readerOrientationNotice,
     scrollReaderRef,
+    applyReaderOrientationPolicy: readerRuntime.applyReaderOrientationPolicy,
+    // R4 懒探测：渲染层 img onLoad 上报 naturalWidth/Height → runtime 按索引稀疏记录（同索引同类型不重设）
+    onReaderImageDimensions: readerRuntime.probeReaderImage,
+    // R15/R16：面板滑杆与开关的写入口（缺这两行时面板 onChange 走可选链 = 点了不落值）
+    changeReaderGutterSpacingSteps: readerRuntime.changeReaderGutterSpacingSteps,
+    changeReaderChromeHideAfterPages: readerRuntime.changeReaderChromeHideAfterPages,
     changeReaderMode: readerRuntime.changeReaderMode,
+    // R13：面板两个开关的写入口（值本身由 ReaderWorkspace 从 readerSettings 直接读，不需要平铺字段）
+    changeReaderTrimMargins: readerRuntime.changeReaderTrimMargins,
+    changeReaderMergeSpread: readerRuntime.changeReaderMergeSpread,
+    changeReaderOrientationPolicy: readerRuntime.changeReaderOrientationPolicy,
     changeReaderPageFlipDuration: readerRuntime.changeReaderPageFlipDuration,
+    changeReaderPageLayout: readerRuntime.changeReaderPageLayout,
+    changeReaderPageOffset: readerRuntime.changeReaderPageOffset,
+    changeReaderReadingDirection: readerRuntime.changeReaderReadingDirection,
     changeReaderScrollDragStepPercent: readerRuntime.changeReaderScrollDragStepPercent,
     changeReaderScrollIntervalPixel: readerRuntime.changeReaderScrollIntervalPixel,
     changeReaderScrollIntervalTime: readerRuntime.changeReaderScrollIntervalTime,
-    changeReaderShowCenterNextPrev: readerRuntime.changeReaderShowCenterNextPrev,
     changeReaderToolbarPosition: readerRuntime.changeReaderToolbarPosition,
     handleReaderPageClick: readerRuntime.handleReaderPageClick,
     handleReaderPageTouchEnd: readerRuntime.handleReaderPageTouchEnd,
@@ -519,6 +591,9 @@ export function useMobileAppModel(appState: AppState, options?: { onRootSecretSa
     moveReaderFloatingControl: readerRuntime.moveReaderFloatingControl,
     onBack: () => setView(readerReturnView === 'reader' ? 'library' : readerReturnView),
     openReaderNeighbor: (direction) => void openReaderNeighbor(direction as -1 | 1),
+    // R17：章节邻居可用性（渲染层据此置 disabled；判定与 openReaderNeighbor 同源同序）
+    hasPrevChapter: readerNeighborAvailability.hasPrevChapter,
+    hasNextChapter: readerNeighborAvailability.hasNextChapter,
     readerBookHandle: (handle) => void readerBookHandle(handle),
     saveReaderImageToGallery: (imageUrl, imagePageIndex) => void saveReaderImageToGallery(imageUrl, imagePageIndex),
     scrollReaderToTop: readerRuntime.scrollReaderToTop,
@@ -777,9 +852,8 @@ export function useMobileAppModel(appState: AppState, options?: { onRootSecretSa
     readerWorkspaceProps,
     selectedBook,
     setDrawerOpen,
-    setLocksState: (locks: Record<string, boolean>) => {
+    setLocksState: (_locks: Record<string, boolean>) => {
       // Update settings store or state if needed
-      console.log('Locks updated:', locks)
     },
     shelfWorkspace,
     toast,

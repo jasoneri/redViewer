@@ -1,6 +1,6 @@
 import { useRef, type Dispatch, type MutableRefObject, type PointerEvent, type SetStateAction } from 'react'
 import {
-  readerChromeShouldShowPage,
+  chromeVisibleForPage,
   type ReaderItem,
   type ReaderMode,
   type ReaderProgress,
@@ -33,6 +33,7 @@ import {
   loadProgress,
 } from '../mobileStore'
 import { enqueue } from '../offline-cache/cacheQueue'
+import { appLog, viewportSnapshot } from '../app-shell/appLog'
 
 type View = 'library' | 'downloads' | 'reader' | 'acquire' | 'webdav'
 type ShelfSource = 'library' | 'downloads'
@@ -484,6 +485,15 @@ export function useLibraryReaderActions(deps: LibraryReaderActionsDeps) {
     source: ReaderItem['source'],
     returnView: View,
   ) {
+    // 取证：detail → reader 是用户报告闪退的那一步，进视图前把身份与视口写下来。
+    appLog.breadcrumb('open-reader', {
+      book: item.book,
+      ep: item.ep,
+      source,
+      returnView,
+      pages: pages.length,
+      viewport: viewportSnapshot(),
+    })
     const nextMode = deps.readerSettings.readingMode
     const nextPageIndex = Math.min(progress?.page_index || 0, Math.max(pages.length - 1, 0))
     const nextScrollTop = progress?.reading_mode === 'scroll' ? progress.scroll_top || 0 : 0
@@ -499,12 +509,11 @@ export function useLibraryReaderActions(deps: LibraryReaderActionsDeps) {
     deps.restoredScrollRef.current = ''
     deps.readerInitialRestorePendingRef.current = nextMode === 'scroll'
     deps.readerUserScrolledRef.current = false
-    if (nextMode === 'scroll') {
-      deps.setReaderChromeVisible(true)
-      window.setTimeout(() => deps.restoreReaderScrollTop(), 0)
-    } else {
-      deps.setReaderChromeVisible(readerChromeShouldShowPage(nextPageIndex, pages.length))
-    }
+    // R16：进入阅读器也属于「自动」——关闭自动显隐时**显式置 false**（常隐，靠手动临时唤出）。
+    // R16(v20)：进入阅读器按「前 N 页/张显示」判据决定显隐——0→隐藏、∞→显示、N→恢复进度所在
+    // 索引 < N 则显示。两种模式共用同一判据（`nextPageIndex` 即恢复后的顶部图索引）。
+    deps.setReaderChromeVisible(chromeVisibleForPage(nextPageIndex, deps.readerSettings.chromeHideAfterPages))
+    if (nextMode === 'scroll') window.setTimeout(() => deps.restoreReaderScrollTop(), 0)
     deps.setReaderShelfSource(returnView === 'downloads' ? 'downloads' : 'library')
     deps.setReaderReturnView(returnView)
     deps.setReaderSettingsOpen(false)
@@ -528,6 +537,7 @@ export function useLibraryReaderActions(deps: LibraryReaderActionsDeps) {
         meta,
       }, pages, progress, 'remote', 'library')
     } catch (error) {
+      appLog.error(`[open-reader] 远程章节打开失败 book=${item.book} ep=${item.ep}`, error)
       deps.show('error', error instanceof Error ? error.message : '打开失败')
     } finally {
       deps.setBusy('')
@@ -552,6 +562,7 @@ export function useLibraryReaderActions(deps: LibraryReaderActionsDeps) {
         meta,
       }, pages, progress, 'cache', returnView)
     } catch (error) {
+      appLog.error(`[open-reader] 本地缓存打开失败 book=${item.book} ep=${item.ep}`, error)
       deps.show('error', error instanceof Error ? error.message : '打开缓存失败')
     } finally {
       deps.setBusy('')

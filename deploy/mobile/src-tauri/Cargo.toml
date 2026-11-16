@@ -41,7 +41,12 @@ tokio = { version = "1", default-features = false, features = ["fs", "io-util", 
 keyring = { version = "4", default-features = false, features = ["v1"] }
 # Used on every target: the Android logger is initialised behind a cfg, but log macros
 # are also reached from the desktop fallback branches.
-log = "0.4"
+# 显式打开 `std`：依赖图里有人用 default-features = false 引了 log，特性合并不保证
+# `set_boxed_logger` 存在（缺 std 时它被 cfg 掉，编译期直接报 E0425）。
+log = { version = "0.4", features = ["std"] }
+# 载荷日志时间戳：`applog` 每行都要本地时间。`local-offset` 读 libc 本地时区，Android 上失败时
+# 回落 UTC（不会让日志失去时间轴）。版本已在 Cargo.lock 里（0.3.47），不引入新解析。
+time = { version = "0.3", default-features = false, features = ["formatting", "macros", "local-offset"] }
 # CBZ reading. `default` drags in zstd/lzma/ppmd/bzip2/aes (C code, risky for the
 # Android cross-build), and bare `deflate` expands to ["deflate-zopfli",
 # "deflate-flate2-zlib-rs"], where zopfli is write-only. `deflate-flate2` is the
@@ -60,6 +65,12 @@ android_logger = "0.14"
 # Android glue has already initialised `ndk-context` by then, so no JNI setup is added.
 keyring-core = "1.0.1"
 android-native-keyring-store = "1.0.0"
+# `set_reader_orientation` reaches the `OrientationController` Kotlin object, so it needs the
+# JNI bindings and the Android context tao's glue registers. Both already arrive transitively
+# (Cargo.lock has jni 0.21.1 / ndk-context 0.1.1), but an explicit declaration is what makes
+# them nameable, and the version strings are the ones the lock file resolved.
+jni = "0.21"
+ndk-context = "0.1"
 
 [dev-dependencies]
 # The lib links against tauri, so its test harness needs the same feature set.

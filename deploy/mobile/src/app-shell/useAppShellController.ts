@@ -22,7 +22,9 @@ import {
   loadCachedItems,
   normalizeBackendUrl,
   syncPendingProgress,
+  type ProgressReplayResult,
 } from '../mobileStore'
+import { setConflictStoreBlockedHandler } from '../reader-workspace/conflictStore'
 import { cancelAll, getSnapshot } from '../offline-cache/cacheQueue'
 
 export type AppShellStatusInfo = {
@@ -499,7 +501,18 @@ export function useAppShellController(deps: AppShellControllerDeps) {
       deps.setStatusInfo({ ...status, mobile_contract: true })
       deps.setConnection('online')
       await refreshLibrary(url, deps.sort)
-      await syncPendingProgress(url)
+      // R9: surface the replay result instead of dropping it, and give the conflict
+      // side-table a visible surface when its open is blocked by another page.
+      setConflictStoreBlockedHandler((message) => deps.show('warn', message))
+      const replay = await syncPendingProgress(url)
+      const replayParts: string[] = []
+      if (replay.synced > 0) replayParts.push(`已同步 ${replay.synced} 章进度`)
+      if (replay.conflicts > 0) replayParts.push(`${replay.conflicts} 章进度冲突待处理`)
+      if (replay.abandoned > 0) replayParts.push(`${replay.abandoned} 章进度冲突已放弃自动合并`)
+      if (replayParts.length) {
+        const tone: 'ok' | 'warn' | 'error' = replay.abandoned > 0 ? 'error' : replay.conflicts > 0 ? 'warn' : 'ok'
+        deps.show(tone, `阅读进度重放：${replayParts.join('，')}`)
+      }
     } catch (error) {
       if (isMissingMobileContract(error)) {
         deps.setStatusInfo({ mobile_contract: false })

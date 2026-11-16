@@ -14,8 +14,6 @@ import {
 import {
   READER_SETTINGS_KEY,
   clampReaderFloatingControlPosition,
-  readerChromeShouldShow,
-  readerChromeShouldShowPage,
   type ReaderFloatingControlPosition,
   type ReaderItem,
   type ReaderMode,
@@ -438,14 +436,11 @@ export function useAppWorkspaceLifecycle(deps: AppWorkspaceLifecycleDeps) {
     deps.setReaderMaxScrollTop(0)
   }, [deps.activeItem?.id, deps.readerMode, deps.readerPages.length, deps.view])
 
-  useEffect(() => {
-    if (deps.view !== 'reader' || !deps.readerPages.length || deps.readerSettingsOpen || deps.readerFloatingControlUnlocked) return
-    const shouldForceBoundaryChrome = deps.readerMode === 'scroll'
-      ? readerChromeShouldShow(deps.readerScrollTop, deps.readerMaxScrollTop, deps.readerPages.length)
-      : readerChromeShouldShowPage(deps.pageIndex, deps.readerPages.length)
-    if (!shouldForceBoundaryChrome) return
-    deps.setReaderChromeVisible((visible) => (visible ? visible : true))
-  }, [deps.pageIndex, deps.readerFloatingControlUnlocked, deps.readerMaxScrollTop, deps.readerMode, deps.readerPages.length, deps.readerScrollTop, deps.readerSettingsOpen, deps.view])
+  // R16(v20)：原「边界页强制显示顶栏」effect 已删除——15%/85% 阈值判据随 `chromeHideAfterPages`
+  // 重构废弃，该 effect 的存在理由（书首/书尾强制亮顶栏）不复存在；且它绕过 runtime 的手动窗口守卫，
+  // 保留会把齿轮唤出的 3s 窗口压掉。显隐现在由三处负责：开书入口（chromeVisibleForPage）、
+  // runtime 自动写点（applyAutoReaderChrome，带手动窗口守卫）、ReaderWorkspace 的 0 档兜底 effect。
+  // 若后续需要「进入阅读器按档位重放显隐」，应在 runtime 内实现（守卫天然生效），不要恢复本 effect。
 
   useEffect(() => {
     let cancelled = false

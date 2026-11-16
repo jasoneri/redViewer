@@ -11,6 +11,12 @@ import { toastStyleVars, getSkinToastIconSrc, getToastFallbackIconSrc } from './
 import { AcquireWorkspace } from './acquire-workspace/AcquireWorkspace'
 import { DetailWorkspace } from './detail-workspace/DetailWorkspace'
 import { LibraryWorkspace } from './library-workspace/LibraryWorkspace'
+import { appLog, viewportSnapshot } from './app-shell/appLog'
+import {
+  resolveReaderWindowPlatform,
+  setReaderStatusBarHidden,
+  shouldHideStatusBar,
+} from './reader-workspace/readerWindow'
 import { ReaderWorkspace } from './reader-workspace/ReaderWorkspace'
 import { WebdavWorkspace } from './webdav-workspace/WebdavWorkspace'
 import type { SkinAssets } from './app-shell/appMeta'
@@ -173,6 +179,48 @@ export function App() {
     locksModalOpen,
     closeLocksModal: () => setLocksModalOpen(false),
   })
+
+  // 视图切换是闪退时间轴的骨架：detail → reader 这一步必须能从日志里对上。
+  // 依赖只取标量，选中书的 null↔对象切换不会因此每次重渲染都写一条。
+  useEffect(() => {
+    appLog.breadcrumb('view-change', {
+      view,
+      book: selectedBook?.book ?? null,
+      ep: selectedBook?.ep ?? null,
+    })
+  }, [view, selectedBook?.book, selectedBook?.ep])
+
+  // RVLAY006（应用级）：Android 上隐藏系统状态栏 —— library / detail / reader 一视同仁。
+  // 之前只有阅读器横屏隐藏，结果书架与详情仍被状态栏压掉一条，且没法靠滚动绕过。
+  // 只有原生确认成功才会写 html[data-immersive="1"]，CSS 才敢收掉顶部安全区。
+  useEffect(() => {
+    const platform = resolveReaderWindowPlatform(
+      navigator.userAgent,
+      '__TAURI_INTERNALS__' in window,
+    )
+    if (!shouldHideStatusBar(platform)) return
+    let disposed = false
+    const sync = (reason: string, force = false) => {
+      void setReaderStatusBarHidden(true, force).then((ok) => {
+        if (disposed) return
+        // 系统栏显隐是异步生效的，隔两帧再取视口快照。
+        window.setTimeout(() => {
+          if (!disposed) appLog.info(`[system-bars] ${reason}`, viewportSnapshot())
+        }, 180)
+        if (!ok) appLog.warn('[system-bars] 状态栏隐藏未生效，保留安全区')
+      })
+    }
+    sync('app-mount')
+    // 切后台回来系统会把状态栏放出来；旋转由原生 onConfigurationChanged 重放（见 ReaderWindow）。
+    const handleVisibility = () => {
+      if (!document.hidden) sync('visibility-return', true)
+    }
+    document.addEventListener('visibilitychange', handleVisibility)
+    return () => {
+      disposed = true
+      document.removeEventListener('visibilitychange', handleVisibility)
+    }
+  }, [])
 
   return (
     <div className={`shell view-${view} ${selectedBook ? 'detail-open' : ''} ${drawerOpen ? 'drawer-open' : ''}`}>

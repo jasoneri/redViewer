@@ -34,6 +34,7 @@ import type {
   ReaderSettings,
 } from '../reader-workspace/readerCore'
 import { loadReaderFloatingControlPosition, loadReaderSettings } from '../reader-workspace/readerCore'
+import type { ImgType } from '../reader-workspace/spreadPages'
 import {
   APP_VERSION_FALLBACK,
   DEFAULT_BACKEND,
@@ -91,6 +92,11 @@ export function useAppState() {
   const [readerFit, setReaderFit] = useState<ReaderFit>('contain')
   const [readerChromeVisible, setReaderChromeVisible] = useState(true)
   const [readerSettingsOpen, setReaderSettingsOpen] = useState(false)
+  // R4 懒探测：按图索引稀疏存储的宽高比分类；缺省位一律按 'normal' 消费（见 readerSpreadCore.resolveImgTypePatch）。
+  // 这里只持有状态，不挂任何副作用——重置由 useReaderRuntime 在换书/换章时执行。
+  const [readerImgTypes, setReaderImgTypes] = useState<ImgType[]>([])
+  // R1：方向锁定被系统忽略/命令失败时的可见降级文案（null = 无降级）。
+  const [readerOrientationNotice, setReaderOrientationNotice] = useState<string | null>(null)
   const [readerScrollTop, setReaderScrollTop] = useState(0)
   const [readerMaxScrollTop, setReaderMaxScrollTop] = useState(0)
   const [readerLoadedImages, setReaderLoadedImages] = useState(0)
@@ -240,7 +246,7 @@ export function useAppState() {
     filesystemBusy, filesystemExpandedKeys, filesystemTree, filterDraft, keyword, libraryPage, multiCheckFloatPosition, multiCheckedIds, multiCheckMode, offlineCoverUrls, offlineCoverUrlsRef,
     openOpsId, pageIndex, pageTouchStartRef, pageTouchSuppressClickRef, pathBusy, pathSegments, pendingReaderProgressRef,
     progressByKey, query, readerAutoScrolling, readerChromeVisible, readerFit, readerFloatingControlPosition,
-    readerInitialRestorePendingRef, readerLoadedImages, readerMaxScrollTop, readerMode, readerPageFlip,
+    readerImgTypes, readerInitialRestorePendingRef, readerLoadedImages, readerMaxScrollTop, readerMode, readerOrientationNotice, readerPageFlip,
     readerPageFlipActiveRef, readerPageFlipKeyRef, readerPageJumpOpen, readerPages, readerProgrammaticScrollRef, readerReturnView,
     readerScrollRenderNonce, readerScrollTop, readerSettings, readerSettingsOpen, readerShelfSource, readerUserScrolledRef,
     restoredScrollRef, rootSecretAuthorized, rootSecretConfigured, rootSecretDraft, rootSecretHelpOpen, scrollProgressTimerRef, scrollReaderRef, selectedBook,
@@ -254,8 +260,8 @@ export function useAppState() {
     setComicPathDraft, setConnection, setCustomSettingsModalOpen, setDeleteHardMode, setDoujinTagPanel, setDrawerOpen, setEpisodePage,
     setEpisodeLoadByBook, setEpisodePageCounts, setEpisodesByBook, setFilesystemBusy, setFilesystemExpandedKeys, setFilesystemTree, setFilterDraft, setKeyword, setLibraryPage,
     setMultiCheckFloatPosition, setMultiCheckedIds, setMultiCheckMode, setOfflineCoverUrls, setOpenOpsId, setPageIndex, setPathBusy, setPathSegments, setProgressByKey, setQuery, setReaderAutoScrolling,
-    setReaderChromeVisible, setReaderFit, setReaderFloatingControlPosition, setReaderLoadedImages,
-    setReaderMaxScrollTop, setReaderMode, setReaderPageFlip, setReaderPageJumpOpen, setReaderPages, setReaderReturnView,
+    setReaderChromeVisible, setReaderFit, setReaderFloatingControlPosition, setReaderImgTypes, setReaderLoadedImages,
+    setReaderMaxScrollTop, setReaderMode, setReaderOrientationNotice, setReaderPageFlip, setReaderPageJumpOpen, setReaderPages, setReaderReturnView,
     setReaderScrollTop, setReaderSettings, setReaderSettingsOpen, setReaderShelfSource, setRootSecretAuthorized, setRootSecretConfigured, setRootSecretDraft,
     setRootSecretHelpOpen, setSelectedBook, setSelectedEpisodeKeysByBook, setSelectedKeys, setSelectedShelfSource, setSelectedSite, setSelectedSkin, setSeriesOnly, setSettingsBottomClickCount, setSettingsBottomClickTimer, setShelf, setSites,
     setSkinAssets, setSort, setStatusInfo, setStorageBusy, setToolMenuOpen, setView, settingsBottomClickCount, settingsBottomClickTimer, shelf, sites, skinAssets, sort, statusInfo, storageBusy, toolMenuOpen, view,
