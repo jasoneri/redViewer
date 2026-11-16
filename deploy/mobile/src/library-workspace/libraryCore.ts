@@ -212,6 +212,22 @@ export function bookFilterKeywords(book: ShelfBook): string[] {
   return [meta.artist || '', meta.source || '', meta.btype || '', ...meta.tags].filter(Boolean)
 }
 
+/**
+ * Shared shelf-filter predicate for the derived list and the toast count.
+ *
+ * Both call sites must agree on the number of matches: the list renders `filterShelfBooks`,
+ * while the apply/clear toast reports how many books the new query matched. Keeping one
+ * function prevents the toast from drifting from the visible result.
+ */
+export function filterShelfBooks(books: ShelfBook[], query: string, seriesOnly: boolean): ShelfBook[] {
+  const value = query.trim().toLowerCase()
+  return books.filter((book) => {
+    if (seriesOnly && book.kind !== 'series') return false
+    if (!value) return true
+    return searchableBookTokens(book).some((token) => token.toLowerCase().includes(value))
+  })
+}
+
 export function visibleDoujinTags(book: ShelfBook): string[] {
   return ensureMeta(book.meta).tags.slice(0, 3)
 }

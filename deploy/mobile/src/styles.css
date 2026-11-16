@@ -1555,7 +1555,7 @@ position:absolute;right:10px;bottom:max(env(safe-area-inset-bottom),2px);max-hei
    - 面板高度上限同步按 visualViewport 可视高度收紧，内容超高时允许滚动；
    - 无匹配时空态保持与关键词面板同高，输入过程中 panel 不再骤然塌缩。 */
 .tool-panel{bottom:calc(82px + env(safe-area-inset-bottom) + var(--tool-panel-keyboard-inset, 0px))}
-.filter-panel{max-height:min(var(--filter-panel-max-block),calc(var(--tool-panel-visible-height,100dvh) - 100px - env(safe-area-inset-bottom)));overflow-x:hidden;overflow-y:auto}
+.filter-panel{max-height:min(var(--filter-panel-max-block),calc(var(--tool-panel-visible-height,100dvh) - 100px - env(safe-area-inset-bottom)));overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain}
 .filter-empty-hint{min-height:var(--filter-panel-board-max-block);display:grid;place-items:center}
 /* === dev-ui-4-end === */
 
@@ -1624,27 +1624,24 @@ html[data-immersive='1'] .shell.view-reader .reader{
 .app-log-meta{margin:0;color:var(--muted);font-size:11px;line-height:1.4;overflow-wrap:anywhere}
 .app-crash-message{color:var(--danger-text);font-size:12px;overflow-wrap:anywhere}
 
-/* === 横屏 + 软键盘：筛选面板不再「缩成一坨」 === */
-/* 原逻辑只有一个方向：把面板抬到键盘上沿（`bottom + --tool-panel-keyboard-inset`），高度按
-   `visualViewport.height - 100px` 收紧。竖屏够用；但 855×389 的横屏里键盘吃掉 >50% 高度，
-   visualViewport.height 只剩 ~190，减掉 100px 的输入行预算 = 90px —— 面板只剩一条缝。
-   横屏改为：贴可视视口顶部（键盘在下，上方是空的），高度直接用 visibleHeight − 16；
-   输入行 sticky 在顶部，压缩状态下仍能随时改词。
-   为什么用 `:has(input:focus)` 而不是 JS 判断：adjustResize 模式下 innerHeight 与
-   visualViewport.height 同步缩小，keyboardInset 恒为 0，JS 根本算不出「键盘在场」。 */
+/* === 横屏 + 软键盘：筛选面板用固定锚点，几何绝不依赖输入焦点 === */
+/* 旧实现用 `.tool-panel:has(input:focus)` 在焦点变化时把面板从底部搬到顶部。
+   问题是：点任何按钮的 mousedown 都会先 blur 输入框 → :has 立刻失配 → 面板换位 →
+   第一次 click 落空。桌面浏览器只要窗口是宽>高、又没有软键盘，同样命中该媒体查询，
+   于是「无键盘也要点两次」。这不是输入法问题，是焦点驱动的布局抖动。
+   现在横屏一律把筛选面板锚在可视视口顶部：键盘开合只改变可用高度，不改变锚点，
+   第一次按下就能命中按钮；输入行 sticky，内容超高由面板统一滚动。
+   offsetTop 兜住 iOS 把 visual viewport 上移（fixed 仍相对 layout viewport）的情况。 */
 @media (min-aspect-ratio:1/1){
-  .tool-panel:has(input:focus){
-    top:8px;
+  .filter-panel{
+    top:calc(max(env(safe-area-inset-top),8px) + var(--tool-panel-visible-offset-top,0px));
     bottom:auto;
-    max-height:calc(var(--tool-panel-visible-height,100dvh) - 16px);
+    max-height:min(var(--filter-panel-max-block),calc(var(--tool-panel-visible-height,100dvh) - 16px));
+    /* sticky 输入行会盖住滚动内容的上沿；给滚动锚点留出它的高度。 */
+    scroll-padding-block-start:calc(var(--filter-panel-input-min-block) + var(--filter-panel-gap));
   }
-  .filter-panel:has(input:focus){
-    max-height:calc(var(--tool-panel-visible-height,100dvh) - 16px);
-  }
-  /* 压缩后 head 行先让位，把高度全部留给输入行与结果；关闭仍可用遮罩点击/返回键。 */
-  .filter-panel:has(input:focus) .tool-panel-head{display:none}
-  .filter-panel:has(input:focus) .filter-input-field{position:sticky;top:0;z-index:2;background:var(--surface-panel-strong)}
+  .filter-panel .filter-input-field{position:sticky;top:0;z-index:2;background:var(--surface-panel-strong)}
   /* 关键词板不再自己滚（压缩时双层滚动很难用），交给面板统一滚。 */
-  .filter-panel:has(input:focus) .filter-keyword-board{max-height:none;overflow:visible}
-  .filter-panel:has(input:focus) .filter-empty-hint{min-height:0}
+  .filter-panel .filter-keyword-board{max-height:none;overflow:visible}
+  .filter-panel .filter-empty-hint{min-height:0}
 }

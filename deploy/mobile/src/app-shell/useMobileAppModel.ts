@@ -164,13 +164,33 @@ function handleAppBack(
   return false
 }
 
+const TOAST_BASE_MS = 2600
+const TOAST_MAX_MS = 4200
+const TOAST_MS_PER_EXTRA_CHAR = 80
+
 function useToastController() {
   const [toast, setToast] = useState<Toast>(null)
   const cgsStatusToastKeyRef = useRef('')
+  const hideTimerRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (hideTimerRef.current === null) return
+      window.clearTimeout(hideTimerRef.current)
+      hideTimerRef.current = null
+    }
+  }, [])
 
   function show(tone: ToastTone, text: string) {
     setToast({ tone, text })
-    window.setTimeout(() => setToast(null), 2600)
+    // 每次提示都重置同一个定时器；旧实现在连续 show 时留下多个 setTimeout，
+    // 前一条的定时器会把后一条提前抹掉（筛选 → 清除 → 刷新时最容易撞上）。
+    if (hideTimerRef.current !== null) window.clearTimeout(hideTimerRef.current)
+    const duration = Math.min(TOAST_MAX_MS, TOAST_BASE_MS + Math.max(0, text.length - 12) * TOAST_MS_PER_EXTRA_CHAR)
+    hideTimerRef.current = window.setTimeout(() => {
+      hideTimerRef.current = null
+      setToast(null)
+    }, duration)
   }
 
   function showCgsStatusToast(status: Record<string, unknown> | null) {

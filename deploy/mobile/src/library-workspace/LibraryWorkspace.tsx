@@ -34,6 +34,7 @@ export type ShelfWorkspaceView = {
   edgeVisiblePercent: number
   edgeEffectSrc: string
   edgeEffectDuration: number
+  filterActive: boolean
   filterBoardKeywords: string[]
   filterDraft: string
   filteredTotal: number
@@ -85,6 +86,7 @@ export type ShelfWorkspaceActions = {
   openEdgeMenu: () => void
   closeEdgeMenu: () => void
   openShelfBook: (book: ShelfBook, source: ShelfSource) => void
+  pullRefresh: () => void | Promise<unknown>
   removeCachedBook: (book: ShelfBook) => MaybePromise
   runEdgeAction: (action: EdgeAction) => void | Promise<unknown>
   selectDoujinTag: (tag: string) => void
@@ -177,10 +179,10 @@ export function LibraryWorkspace({
   doujinTagLinkButtonRef,
 }: LibraryWorkspaceProps) {
   const workspaceClassName = `${shelfView.activeSourceIsOffline ? 'downloads-workspace' : 'library-workspace'} ${shelfView.workspaceEmpty ? 'is-empty' : ''}`
-  // 下拉手势与 edge-menu「刷新」按钮共用同一个槽函数；busy === 'library' 时忽略手势。
+  // 下拉手势在刷新前先清筛选，刷新回来后就是完整书架；busy === 'library' 时忽略手势。
   const pull = usePullToRefresh({
     blocked: shelfView.busy === 'library',
-    onRefresh: () => shelfActions.runEdgeAction('refresh'),
+    onRefresh: () => shelfActions.pullRefresh(),
   })
 
   return (
@@ -248,6 +250,7 @@ export function LibraryWorkspace({
         busy={shelfView.busy}
         comicMode={shelfView.comicMode}
         deleteHardMode={shelfView.deleteHardMode}
+        filterActive={shelfView.filterActive}
         showDoujinAction={!shelfView.activeSourceIsOffline}
         showMultiCheckAction={shelfView.supportsMultiCheck}
         multiCheckActive={shelfView.multiCheckMode}

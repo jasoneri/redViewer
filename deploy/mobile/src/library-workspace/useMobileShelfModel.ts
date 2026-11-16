@@ -18,6 +18,7 @@ import {
   cacheLabel,
   coverUrl,
   detailBookSummary,
+  filterShelfBooks,
   detailChapterTotal,
   detailKindOverlayTags,
   detailMetaTiles,
@@ -201,12 +202,20 @@ export function useMobileShelfModel(appState: AppState, deps: MobileShelfModelDe
   } = shelfDerived
 
   const supportsMultiCheck = !activeSourceIsOffline
+  const activeShelfBooks = activeSourceIsOffline ? offlineShelf : shelf
+  // Toast count must use the same predicate as the rendered list; query here is the *draft*
+  // being applied, not the applied `query` state, so the number is correct on the first click.
+  const countFilterMatches = (draftQuery: string, withSeriesOnly: boolean) => (
+    filterShelfBooks(activeShelfBooks, draftQuery, withSeriesOnly).length
+  )
 
   const libraryWorkspaceController = useLibraryWorkspaceController({
     activeSourceIsOffline,
+    activeShelfTotal: activeShelfBooks.length,
     supportsMultiCheck,
     backendUrl,
     busy,
+    countFilterMatches,
     deleteHardMode,
     doujinTagPanel,
     episodePageCount,
@@ -219,6 +228,7 @@ export function useMobileShelfModel(appState: AppState, deps: MobileShelfModelDe
     selectedBook,
     selectedShelfSource,
     seriesBooks,
+    seriesOnly,
     sort,
     statusInfo,
     view,
@@ -329,6 +339,7 @@ export function useMobileShelfModel(appState: AppState, deps: MobileShelfModelDe
       edgeVisiblePercent: appState.skinAssets.edgeVisiblePercent,
       edgeEffectSrc: appState.skinAssets.edgeEffectSrc,
       edgeEffectDuration: appState.skinAssets.edgeEffectDuration,
+      filterActive: Boolean(query.trim() || seriesOnly),
       filterBoardKeywords,
       filterDraft,
       filteredTotal: filteredShelf.length,
@@ -378,6 +389,7 @@ export function useMobileShelfModel(appState: AppState, deps: MobileShelfModelDe
       openEdgeMenu: libraryWorkspaceController.openEdgeMenu,
       closeEdgeMenu: libraryWorkspaceController.closeEdgeMenu,
       openShelfBook: libraryReaderActions.openShelfBook,
+      pullRefresh: libraryWorkspaceController.pullRefresh,
       removeCachedBook: libraryReaderActions.removeCachedBook,
       runEdgeAction: libraryWorkspaceController.runEdgeAction,
       selectDoujinTag: libraryWorkspaceController.selectDoujinTag,

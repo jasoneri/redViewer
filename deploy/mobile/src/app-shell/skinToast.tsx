@@ -54,6 +54,18 @@ function estimateTextWidthFallback(text: string, fontSize: number): number {
 }
 
 /**
+ * Slack added to the measured text width before sizing the pill.
+ *
+ * Canvas `measureText` reports a few percent less than the rendered run for mixed CJK and
+ * digits (the fallback font's digit advance differs from the text font). The old code sized
+ * the box from the raw measurement, so a borderline message wrapped to a second line inside a
+ * box whose height was computed for one — the second line was then clipped. Widening the
+ * measurement is the correct direction: a few extra pixels of padding instead of a taller,
+ * icon-overlapping pill.
+ */
+const TOAST_MEASURE_SAFETY_RATIO = 1.06
+
+/**
  * Width the toast should occupy for `text`.
  *
  * Bounded by the same 75vw ceiling the CSS applies, so a short message keeps the pill shape
@@ -63,7 +75,7 @@ function estimateTextWidthFallback(text: string, fontSize: number): number {
 export function measureToastWidth(text: string): number {
   const fontSize = 13
   const fontWeight = 800
-  const textWidth = measureTextWidthCanvas(text, fontSize, fontWeight)
+  const textWidth = measureTextWidthCanvas(text, fontSize, fontWeight) * TOAST_MEASURE_SAFETY_RATIO
   const totalWidth = TOAST_TEXT_LEFT_DISTANCE + textWidth + TOAST_RIGHT_PADDING
   const maxWidth = typeof window === 'undefined' ? totalWidth : window.innerWidth * 0.75
   return Math.min(Math.max(totalWidth, TOAST_MIN_WIDTH), maxWidth)
@@ -122,7 +134,9 @@ export function getToastFallbackIconSvg(tone: ToastTone): string {
     : tone === 'warn'
       ? '<path d="M26 14v18M26 39v3" stroke="#fff" stroke-width="5" stroke-linecap="round"/>'
       : '<path d="M17 17l18 18M35 17L17 35" stroke="#fff" stroke-width="5" stroke-linecap="round"/>'
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="52" height="52" viewBox="0 0 52 52"><circle cx="26" cy="26" r="25" fill="${circle}"/>${glyph}</svg>`
+  // 0.7 inset mimics the transparent margin of the skin PNGs. Without it the full-bleed
+  // fallback circle reaches past TOAST_TEXT_LEFT_DISTANCE and covers the first glyph.
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="52" height="52" viewBox="0 0 52 52"><g transform="translate(26 26) scale(0.7) translate(-26 -26)"><circle cx="26" cy="26" r="25" fill="${circle}"/>${glyph}</g></svg>`
 }
 
 /** `data:` URL form of [`getToastFallbackIconSvg`], ready for an `img.src`. */

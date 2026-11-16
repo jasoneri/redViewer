@@ -17,6 +17,7 @@ export function EdgeTools({
   busy,
   comicMode,
   deleteHardMode,
+  filterActive,
   showDoujinAction,
   showMultiCheckAction,
   multiCheckActive,
@@ -32,6 +33,7 @@ export function EdgeTools({
   busy: string
   comicMode: string
   deleteHardMode: boolean
+  filterActive: boolean
   showDoujinAction: boolean
   showMultiCheckAction: boolean
   multiCheckActive: boolean
@@ -198,12 +200,13 @@ export function EdgeTools({
           <span className="span-tip">排序</span>
         </button>
         <button
-          className="menu-card"
+          className={`menu-card ${filterActive ? 'is-active' : ''}`}
           data-edge-action="filter"
           onClick={runAction}
+          aria-pressed={filterActive}
         >
           <Filter size={iconSize} />
-          <span className="span-tip">筛选</span>
+          <span className="span-tip">{filterActive ? '清除筛选' : '筛选'}</span>
         </button>
       </div>
     </div>

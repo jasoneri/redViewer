@@ -23,9 +23,11 @@ function preferredCgsSearchCandidate(candidates: CgsSearchCandidate[]): CgsSearc
 
 type LibraryWorkspaceControllerDeps = {
   activeSourceIsOffline: boolean
+  activeShelfTotal: number
   supportsMultiCheck: boolean
   backendUrl: string
   busy: string
+  countFilterMatches: (query: string, seriesOnly: boolean) => number
   deleteHardMode: boolean
   doujinTagPanel: { selectedTag: string } | null
   episodePageCount: number
@@ -38,6 +40,7 @@ type LibraryWorkspaceControllerDeps = {
   selectedBook: ShelfBook | null
   selectedShelfSource: ShelfSource
   seriesBooks: ShelfBook[]
+  seriesOnly: boolean
   sort: SortMode
   statusInfo: StatusInfo
   view: View
@@ -95,22 +98,60 @@ export function useLibraryWorkspaceController(deps: LibraryWorkspaceControllerDe
     await deps.refreshLibrary(deps.backendUrl, next)
   }
 
-  function clearFilter() {
+  function hasActiveFilter(): boolean {
+    return Boolean(deps.query.trim() || deps.seriesOnly)
+  }
+
+  /** 复位筛选状态本身；是否提示、是否关面板由调用方决定，避免下拉刷新重复弹两次。 */
+  function resetFilterState() {
     deps.setFilterDraft('')
     deps.setQuery('')
     deps.setSeriesOnly(false)
     deps.setLibraryPage(1)
   }
 
+  /** 筛选结果用成功提示回报匹配数量；空关键词等价于恢复全部。 */
+  function showFilterApplied(nextQuery: string, seriesOnly: boolean) {
+    const hasKeyword = Boolean(nextQuery.trim())
+    const total = deps.activeShelfTotal
+    const count = deps.countFilterMatches(nextQuery, seriesOnly)
+    if (!hasKeyword && !seriesOnly) {
+      showFilterCleared()
+      return
+    }
+    const countText = total > 0 ? `${count}/${total} 本` : `${count} 本`
+    // 关键词不写进提示：命中数 + 「清除可恢复」已经完整表达结果，字数越短越不容易换行。
+    const resultText = hasKeyword ? `已筛选 ${countText}` : `已筛选系列 ${countText}`
+    const hint = total <= 0 ? '' : count < total ? ' · 清除恢复原列表' : ''
+    deps.show('ok', `${resultText}${hint}`)
+  }
+
+  function showFilterCleared() {
+    deps.show('ok', `已清除筛选 · 恢复全部 ${deps.activeShelfTotal} 本`)
+  }
+
+  /** 一键清除：筛选状态、输入草稿、面板一起收掉；只有确实清掉东西才提示。 */
+  function clearFilter() {
+    const hadFilterState = hasActiveFilter() || Boolean(deps.filterDraft.trim())
+    resetFilterState()
+    deps.setActiveToolPanel(null)
+    if (hadFilterState) showFilterCleared()
+  }
+
   function applyFilterDraft(closePanel = true) {
-    changeQuery(deps.filterDraft.trim())
+    const nextQuery = deps.filterDraft.trim()
+    const hadFilterState = hasActiveFilter()
+    changeQuery(nextQuery)
     if (closePanel) deps.setActiveToolPanel(null)
+    if (!nextQuery && !deps.seriesOnly && !hadFilterState) return
+    showFilterApplied(nextQuery, deps.seriesOnly)
   }
 
   function selectFilterKeyword(keyword: string) {
     deps.setFilterDraft(keyword)
     changeQuery(keyword)
     deps.setActiveToolPanel(null)
+    showFilterApplied(keyword, deps.seriesOnly)
   }
 
   function closeDoujinTagPanel() {
@@ -155,11 +196,19 @@ export function useLibraryWorkspaceController(deps: LibraryWorkspaceControllerDe
     const selectedTag = deps.doujinTagPanel.selectedTag
     deps.setDoujinTagPanel(null)
     changeQuery(selectedTag)
+    showFilterApplied(selectedTag, deps.seriesOnly)
   }
 
   function toggleSeriesOnly() {
-    deps.setSeriesOnly((value) => !value)
+    const next = !deps.seriesOnly
+    deps.setSeriesOnly(next)
     deps.setLibraryPage(1)
+    const count = deps.countFilterMatches(deps.query, next)
+    if (next) {
+      deps.show('ok', `已筛选系列 · ${count} 本`)
+      return
+    }
+    deps.show('ok', deps.query.trim() ? `已取消系列筛选 · ${count} 本` : `已显示全部 · ${count} 本`)
   }
 
   function changeLibraryPage(next: number) {
@@ -196,8 +245,8 @@ export function useLibraryWorkspaceController(deps: LibraryWorkspaceControllerDe
     deps.setDrawerOpen(true)
   }
 
-  function openToolPanel(panel: 'filter' | 'sort') {
-    if (panel === 'filter') deps.setFilterDraft(deps.query)
+  function openToolPanel(panel: 'filter' | 'sort', options?: { resetDraft?: boolean }) {
+    if (panel === 'filter') deps.setFilterDraft(options?.resetDraft ? '' : deps.query)
     deps.setActiveToolPanel(panel)
     deps.setToolMenuOpen(false)
   }
@@ -261,8 +310,18 @@ export function useLibraryWorkspaceController(deps: LibraryWorkspaceControllerDe
   }
 
   function runEdgeAction(action: EdgeAction) {
-    if (action === 'filter' || action === 'sort') {
-      openToolPanel(action)
+    if (action === 'filter') {
+      // 已筛选时同一个入口先清筛选再打开对话框：一次点击完成，不再要求用户先退出键盘/再点一次。
+      const hadFilterState = hasActiveFilter()
+      if (hadFilterState) {
+        resetFilterState()
+        showFilterCleared()
+      }
+      openToolPanel('filter', { resetDraft: hadFilterState })
+      return
+    }
+    if (action === 'sort') {
+      openToolPanel('sort')
       return
     }
     // 下拉手势复用同一个槽函数：把 refresh 的 Promise 透出去，指示器才知道何时结束。
@@ -274,6 +333,15 @@ export function useLibraryWorkspaceController(deps: LibraryWorkspaceControllerDe
       if (!deps.supportsMultiCheck) return
       toggleMultiCheckMode()
     }
+  }
+
+  /** 下拉刷新先清筛选再刷新：手势只做一次，列表回来时就是完整书架。 */
+  function pullRefresh() {
+    if (hasActiveFilter()) {
+      resetFilterState()
+      showFilterCleared()
+    }
+    return runEdgeAction('refresh')
   }
 
   function openEdgeMenu() {
@@ -451,6 +519,7 @@ export function useLibraryWorkspaceController(deps: LibraryWorkspaceControllerDe
     openNextDetailSeries,
     openPreviousDetailSeries,
     openSettingsDrawer,
+    pullRefresh,
     runEdgeAction,
     selectCgsSearchCandidate,
     selectDetailSeries,
