@@ -39,6 +39,11 @@ parking_lot = "0.12"
 tauri = { version = "2.9.5", features = ["tray-icon", "macos-private-api", "config-json5"] }
 tauri-plugin-opener = "2"
 tauri-plugin-single-instance = "2"
+# updater 的 reqwest 用 rustls-tls（webpki 根）时 GitHub 302 跳转的证书链校验
+# 会失败（本机 curl/native-tls 均成功，仅 webpki 组合失败）。updater crate 自身没有
+# native-roots feature，改用 native-tls（Schannel + 系统证书库）绕开，与生产 CI 一致。
+tauri-plugin-updater = { version = "2", default-features = false, features = ["native-tls", "zip"] }
+tauri-plugin-process = "2"
 notify-rust = "4"
 tauri-build = { version = "2.5", features = ["config-json5"] }
 

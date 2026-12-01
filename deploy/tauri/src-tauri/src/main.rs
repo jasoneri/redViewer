@@ -439,11 +439,19 @@ fn main() {
 
     let tauri_result = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|_app, _argv, _cwd| {
-            // Second instance was launched - do nothing, just exit
-            // The first instance continues running
-            tracing::info!("Another instance attempted to start, ignoring");
+            // Second instance was launched - the first instance continues running.
+            // Log loudly: cargo tauri dev otherwise looks like a silent hang/exit when
+            // an installed rV (same identifier) is already open.
+            tracing::warn!(
+                "Another rV instance is already running (same app identifier). Exiting this process."
+            );
+            eprintln!(
+                "rV is already running. Quit the tray app (or kill rV.exe) before starting desktop:tauri."
+            );
         }))
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
         .setup(move |app| {
             tracing::info!("Tauri setup starting...");
 

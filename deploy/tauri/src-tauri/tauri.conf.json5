@@ -19,6 +19,7 @@
   },
   "bundle": {
     "active": true,
+    "createUpdaterArtifacts": true,
     "targets": "all",
     "publisher": "jasoneri",
     "icon": [
@@ -57,5 +58,19 @@
       "signingIdentity": "-"
     }
   },
-  "plugins": {}
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDJGQUM4RUIxOUQyQ0EzRUMKUldUc295eWRzWTZzTDB1dTRQSDlTMHlGM2l2M3laSHpuUGJVSC9lcEtKV3hJcWZPeDFHM0I1SDYK",
+      // Feed is re-published by CI to the dedicated `updater` release after each
+      // version release (see .github/workflows/release.yml). A fixed URL keeps the
+      // beta channel and rollbacks controllable, unlike releases/latest/download
+      // which silently excludes prereleases.
+      "endpoints": [
+        "https://github.com/jasoneri/redViewer/releases/download/updater/update.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
+  }
 }
