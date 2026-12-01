@@ -4,15 +4,15 @@ version = "1.7.0"
 description = "Add your description here"
 requires-python = ">=3.12"
 dependencies = [
-    "cryptography>=44.0.0",
+    "cryptography>=46.0.7",
     "fastapi",
     "httpx",
     "loguru>=0.7.3",
-    "mcp>=1.12.4",
+    "mcp>=1.30.0",
     "packaging>=25.0",
     "platformdirs",
-    "py7zr",
     "pydantic",
+    "python-dotenv",
     "pyyaml",
     "send2trash",
     "starlette",
