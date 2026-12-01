@@ -25,6 +25,23 @@
           <el-radio-button value="ltr">左开</el-radio-button>
           <el-radio-button value="rtl">右开（日漫）</el-radio-button>
         </el-radio-group>
+
+        <!-- 中缝间距（移植 rv-app R15）：四档 -1/0/1/2，仅双页布局消费；0 = 贴合 = 现状基线 -->
+        <div class="rvfd-slider">
+          <div class="rvfd-slider-head">
+            <span class="rvfd-slider-title">中缝间距</span>
+            <strong class="rvfd-slider-value">{{ gutterSpacingLabel }}</strong>
+          </div>
+          <el-slider
+            v-model="gutterSpacing"
+            :min="-1"
+            :max="2"
+            :step="1"
+            :show-stops="true"
+            :show-tooltip="false"
+            aria-label="中缝间距"
+          />
+        </div>
       </section>
 
       <section class="rvfd-group">
@@ -98,7 +115,7 @@ import { ArrowRight } from '@element-plus/icons-vue'
 import FluentDialog from '@/components/func/FluentDialog.vue'
 import { BackIcon } from '@/icons'
 import { useRouter } from 'vue-router'
-import { useSettingsStore } from '@/static/store.js'
+import { useSettingsStore, normalizeGutterSpacing } from '@/static/store.js'
 import { readProgress } from '@/components/func/readingProgress.js'
 
 const props = defineProps({
@@ -142,6 +159,19 @@ const readingDirection = computed({
   get: () => settingsStore.displaySettings.readingDirection || 'ltr',
   set: (v) => settingsStore.setReadingDirection(v)
 })
+// 中缝间距四档（-1 重叠 / 0 贴合 / +1、+2 格），行尾文案实时跟随档位。
+// 文案只服务本面板展示，故不下沉到 store（与 rv-app 把标签放在 ReaderSettingsPanel 同口径）。
+const GUTTER_SPACING_LABELS = {
+  [-1]: '重叠',
+  0: '贴合',
+  1: '+1 格',
+  2: '+2 格'
+}
+const gutterSpacing = computed({
+  get: () => normalizeGutterSpacing(settingsStore.displaySettings.gutterSpacing),
+  set: (v) => settingsStore.setGutterSpacing(v)
+})
+const gutterSpacingLabel = computed(() => GUTTER_SPACING_LABELS[gutterSpacing.value] ?? '贴合')
 const btnGroupPosition = computed({
   get: () => settingsStore.displaySettings.btnGroupPosition || 'top',
   set: (v) => settingsStore.setBtnGroupPosition(v)
@@ -224,5 +254,36 @@ const clearRecord = () => {
 /* 返回上级：与完成钮同高的朴素描边按钮，图标与文字留 6px 间距 */
 .rsd-back {
   gap: 6px;
+}
+
+/* 中缝间距（rv-app R15 移植）：行首标题 + 行尾实时档位文案，滑杆独占一行。
+   卡片外观与 rvfd-row 同源，避免滑杆悬空在分段胶囊之间。 */
+.rvfd-slider {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 12px;
+  border-radius: 14px;
+  background: var(--el-fill-color-blank, #fff);
+  box-shadow: inset 0 0 0 1px var(--el-border-color-lighter, #ebeef5);
+}
+
+.rvfd-slider-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: var(--el-font-size-base);
+  color: var(--el-text-color-primary);
+}
+
+.rvfd-slider-value {
+  font-weight: 600;
+  color: var(--el-color-primary);
+}
+
+/* 滑杆两端与卡片文字对齐：el-slider 自带 6px 左右内缩，这里收回 4px */
+.rvfd-slider :deep(.el-slider) {
+  padding: 0 4px;
 }
 </style>

@@ -6,7 +6,6 @@ let _backendUrl = localStorage.getItem('backendUrl') || import.meta.env.LAN_IP
 let _listBg = localStorage.getItem('list_bg') || null
 
 // 桌面模式：根据当前访问的 hostname 动态构建后端 URL
-// 例如：访问 http://192.168.31.15:8080 时，后端为 http://192.168.31.15:12345
 function detectDesktopBackendUrl() {
   try {
     const { hostname, port } = window.location
@@ -75,14 +74,30 @@ const DISPLAY_SETTINGS_DEFAULTS = {
   readingMode: 'scroll',  // 'scroll' | 'page'
   pageLayout: 'auto',     // 'auto' | 'single' | 'double'（page 布局下生效）
   readingDirection: 'ltr', // 'ltr' | 'rtl'（日漫右开本）
-  btnGroupPosition: 'top'  // 'top' | 'bottom'
+  btnGroupPosition: 'top', // 'top' | 'bottom'
+  // 中缝间距档位：-1 重叠 / 0 贴合 / 1、2 分离（每档 READER_GUTTER_STEP_PX 像素）。
+  // 语义移植自 rv-app R15（deploy/mobile readerCore.ts）：默认 0 = 贴合 = 现有双页渲染基线
+  gutterSpacing: 0
+}
+
+/** 中缝间距每档像素。对齐 rv-app READER_GUTTER_STEP_PX（印刷装订缝折算值，常量可调）。 */
+export const READER_GUTTER_STEP_PX = 12
+
+/**
+ * 中缝间距档位归一化：只接受 -1 / 0 / 1 / 2，其余（越界、小数、字符串、缺失）
+ * 一律回落 0（贴合），避免 localStorage 脏数据把中缝推到不可控位置。
+ */
+export function normalizeGutterSpacing(value) {
+  return value === -1 || value === 1 || value === 2 ? value : 0
 }
 
 function loadDisplaySettings() {
   const defaults = { ...DISPLAY_SETTINGS_DEFAULTS }
   try {
-    const saved = JSON.parse(localStorage.getItem('displaySettings') || '{}')
-    return { ...defaults, ...saved }
+    // `|| {}` 兜住存档被写成字面量 null 的情况（否则下面取字段会抛，整份存档被丢）
+    const saved = JSON.parse(localStorage.getItem('displaySettings') || '{}') || {}
+    // 字段级 merge 只补缺不覆盖；中缝间距额外归一化一次，兜住手改存档的脏值
+    return { ...defaults, ...saved, gutterSpacing: normalizeGutterSpacing(saved.gutterSpacing) }
   } catch (_) {
     return defaults
   }
@@ -144,6 +159,11 @@ export const useSettingsStore = defineStore('settings', {
     },
     setReadingDirection(direction) {
       this.displaySettings.readingDirection = direction
+      localStorage.setItem('displaySettings', JSON.stringify(this.displaySettings))
+    },
+    // 中缝间距档位（-1/0/1/2）：滑杆改即生效、即落 localStorage，与上面几项同口径
+    setGutterSpacing(steps) {
+      this.displaySettings.gutterSpacing = normalizeGutterSpacing(steps)
       localStorage.setItem('displaySettings', JSON.stringify(this.displaySettings))
     },
     setBtnGroupPosition(position) {

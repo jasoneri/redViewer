@@ -6,9 +6,9 @@
     @click="onClick"
   >
     <!-- 当前页（single：单图；double：左右两槽，-1 渲染为底色块） -->
-    <div class="page-display" :class="{ 'is-double': isDoubleLayout }">
+    <div class="page-display" :class="{ 'is-double': isDoubleLayout }" :style="doubleDisplayStyle">
       <template v-if="isDoubleLayout">
-        <div class="page-slot">
+        <div class="page-slot" :style="doubleSlotStyle(READING_SIDE.LEFT)">
           <el-image
             v-if="leftUrl"
             :src="leftUrl"
@@ -17,8 +17,10 @@
           />
           <div v-else class="page-slot-filler" />
         </div>
-        <div class="page-spine" />
-        <div class="page-slot">
+        <!-- 重叠档两页相交，书缝线留在交叠区里没有意义：用 visibility 隐藏线本体，
+             保留 2px 布局位（display:none 会让两槽各宽 1px，档位切换时槽宽跳变） -->
+        <div class="page-spine" :style="gutterOverlap ? { visibility: 'hidden' } : null" />
+        <div class="page-slot" :style="doubleSlotStyle(READING_SIDE.RIGHT)">
           <el-image
             v-if="rightUrl"
             :src="rightUrl"
@@ -101,7 +103,7 @@
 <script setup>
 import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue'
 import { FirstPage, LastPage, NextLeftIcon } from '@/icons'
-import { useSettingsStore } from '@/static/store'
+import { useSettingsStore, READER_GUTTER_STEP_PX, normalizeGutterSpacing } from '@/static/store'
 import { createReadingDirectionModel, READING_SIDE } from './readingDirection.js'
 import { isCenterTap } from './centerZone.js'
 import { useCoarsePointer } from './useCoarsePointer.js'
@@ -175,6 +177,10 @@ const readingDirection = computed(() => settingsStore.displaySettings.readingDir
 const directionModel = computed(() => createReadingDirectionModel(readingDirection.value))
 
 const isLandscape = ref(typeof window !== 'undefined' ? window.innerWidth >= window.innerHeight : true)
+// 中缝档位步长按阅读区宽度缩放用（ResizeObserver 观测，对齐 VirtualScrollReader 同类做法）；
+// 首帧先用视口宽兜底，挂载后由观察值覆盖。
+const readerWidth = ref(typeof window !== 'undefined' ? window.innerWidth : 1280)
+let readerResizeObserver = null
 let resizeHandler = null
 
 const resolvedLayout = computed(() => {
@@ -215,6 +221,45 @@ const rtlFillPercent = computed(() => {
   return `${(currentPage.value / (pageTotal.value - 1)) * 100}%`
 })
 const isDoubleLayout = computed(() => resolvedLayout.value === 'double' && props.imgUrls.length > 1)
+
+// ---------- 双页：中缝间距档位（移植 rv-app R15 档位 + R13.1 贴缝锚定） ----------
+// 档位数组的语义是「相对贴合点的绝对位移」：-1 重叠 n / 0 贴合（缝=0）/ +1 分离 n / +2 分离 2n。
+// 前提是贴缝锚定：左槽图贴槽右缘、右槽图贴槽左缘，两图在中缝相接。
+// 若保持槽内居中，两页之间天然有一大段留白，档位会变成 [基线-n, 基线, 基线+n, 基线+2n]
+// 的相对加减——0 档不贴合、-1 档压不拢，整个数组整体右移（旧口径，已废弃）。
+// 步长随阅读区宽度缩放：READER_GUTTER_STEP_PX(12) 是 rv-app 按 854px 手机视口校准的值，
+// 桌面 1080p 下页宽约为其 2~3 倍，固定 12px 没有观感 —— 按阅读区宽等比放大（下限 12），
+// 854 宽及以下回落 12px 与 rv-app 完全一致；比例式缩放下步长/页宽占比恒定，无需封顶。
+const GUTTER_CALIBRATION_VIEWPORT_PX = 854
+const gutterSpacingSteps = computed(() => normalizeGutterSpacing(settingsStore.displaySettings.gutterSpacing))
+const gutterStepPx = computed(() => Math.max(
+  READER_GUTTER_STEP_PX,
+  Math.round((readerWidth.value * READER_GUTTER_STEP_PX) / GUTTER_CALIBRATION_VIEWPORT_PX)
+))
+const gutterOffsetPx = computed(() => gutterSpacingSteps.value * gutterStepPx.value)
+const gutterOverlap = computed(() => gutterOffsetPx.value < 0)
+
+// 分离档：书缝线是绝对定位浮层（不占布局位），flex 里只有两槽，column-gap 只生效一次，
+// 故直接给整档 → 图-图缝宽严格 = 档位×步长。0 档与重叠档不产生 gap（重叠档靠位移收拢）。
+const doubleDisplayStyle = computed(() => {
+  if (!isDoubleLayout.value || gutterOffsetPx.value <= 0) return null
+  return { columnGap: `${gutterOffsetPx.value}px` }
+})
+
+// 槽内锚定（物理侧，rtl 语义已由 doublePageSlots 决定）：左槽贴右缘、右槽贴左缘。
+// 重叠档在此基础上相向位移 |v|/2 → 两图相交恰好 |v|（书缝线已不占布局位，无需补偿）。
+// 四档因此是精确的 [-n, 0, +n, +2n]。z 序后翻页侧在上（ltr 右槽 / rtl 左槽），
+// 与 rv-app ReaderPageMode 一致；transform 只改绘制、不动槽宽，无需复位逻辑。
+const doubleSlotStyle = (side) => {
+  if (!isDoubleLayout.value) return null
+  const style = { justifyContent: side === READING_SIDE.LEFT ? 'flex-end' : 'flex-start' }
+  if (gutterOverlap.value) {
+    const shift = Math.abs(gutterOffsetPx.value) / 2
+    style.transform = `translateX(${side === READING_SIDE.LEFT ? shift : -shift}px)`
+    style.zIndex = directionModel.value.nextSide === side ? 2 : 1
+  }
+  return style
+}
 
 const clampPage = () => {
   if (currentPage.value > pageTotal.value - 1) currentPage.value = pageTotal.value - 1
@@ -430,11 +475,24 @@ onMounted(() => {
   }
   window.addEventListener('resize', resizeHandler)
   window.addEventListener('keydown', onKeyDown)
+  // 中缝步长的度量基准是阅读区自身宽度（窗口缩放、分栏、全屏切换都会触发），
+  // 与 isLandscape 的窗口判定互不影响。
+  if (typeof ResizeObserver !== 'undefined' && readerRef.value) {
+    readerResizeObserver = new ResizeObserver((entries) => {
+      const width = entries[0]?.contentRect?.width
+      if (width > 0) readerWidth.value = width
+    })
+    readerResizeObserver.observe(readerRef.value)
+  }
 })
 
 onBeforeUnmount(() => {
   window.removeEventListener('resize', resizeHandler)
   window.removeEventListener('keydown', onKeyDown)
+  if (readerResizeObserver) {
+    readerResizeObserver.disconnect()
+    readerResizeObserver = null
+  }
 })
 
 // 监听 imgUrls 变化（首次加载完成时恢复进度）
@@ -467,6 +525,8 @@ watch(() => props.bookName, () => {
   display: flex;
   align-items: center;
   justify-content: center;
+  /* 书缝线是绝对定位浮层（不占布局位），需要 display 作定位锚 */
+  position: relative;
 
   .el-image {
     height: 100%;
@@ -498,17 +558,25 @@ watch(() => props.bookName, () => {
   }
 }
 
+/* 书缝线：浮层画在两槽接缝正中，不参与 flex 布局 —— 否则它自带 2px 宽度，
+   贴合档两页永远隔 2px。绝对定位后 0 档两页真正 0px 相接，线只作为视觉标记叠在上面。 */
 .page-spine {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
   width: 2px;
-  align-self: stretch;
+  transform: translateX(-50%);
   background: rgba(255, 255, 255, 0.08);
-  flex: 0 0 auto;
+  pointer-events: none;
 }
 
 .page-indicator {
   position: absolute;
   bottom: 20px;
   left: 50%;
+  /* 中缝重叠档会给两槽挂 z-index 1/2，指示器必须更高一层，否则会被页面图盖住 */
+  z-index: 3;
   transform: translateX(-50%);
   background: rgba(0, 0, 0, 0.6);
   color: #fff;
