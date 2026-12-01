@@ -16,7 +16,24 @@ permissions:
 
 jobs:
   build:
-    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            rust-target: x86_64-pc-windows-msvc
+            shell: pwsh
+            script: bun run desktop:pack
+          - os: macos-26-intel
+            rust-target: x86_64-apple-darwin
+            shell: bash
+            script: bash deploy/scripts/build-desktop.sh
+          - os: macos-26
+            rust-target: aarch64-apple-darwin
+            shell: bash
+            script: bash deploy/scripts/build-desktop.sh
+
+    runs-on: ${{ matrix.os }}
 
     steps:
       - name: Checkout
@@ -25,7 +42,7 @@ jobs:
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: x86_64-pc-windows-msvc
+          targets: ${{ matrix.rust-target }}
 
       - name: Rust cache
         uses: Swatinem/rust-cache@v2
@@ -33,6 +50,7 @@ jobs:
           workspaces: deploy/tauri
           cache-targets: true
           cache-all-crates: true
+          key: ${{ matrix.rust-target }}
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
@@ -50,15 +68,70 @@ jobs:
       - name: Install Tauri CLI
         run: cargo install tauri-cli --locked
 
-      - name: Build Windows desktop bundle
-        shell: pwsh
-        run: bun run desktop:pack
+      - name: Build desktop bundle
+        shell: ${{ matrix.shell }}
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: ${{ matrix.script }}
 
-      # Artifact paths: Release builds output to __temp/tauri_dist
+      # Normalize macOS artifact names so the two arch jobs never collide on
+      # release upload (each arch is keyed off *aarch64* / *x86_64* in the filename).
+      - name: Normalize macOS artifact names
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          TARGET: ${{ matrix.rust-target }}
+        run: |
+          updater_dir=__temp/tauri_dist/release/bundle/macos
+          if [ -d "$updater_dir" ]; then
+            cd "$updater_dir"
+            for f in *.app.tar.gz *.app.tar.gz.sig; do
+              [ -e "$f" ] || continue
+              case "$f" in
+                *.app.tar.gz.sig) mv "$f" "${TARGET}.app.tar.gz.sig" ;;
+                *.app.tar.gz) mv "$f" "${TARGET}.app.tar.gz" ;;
+              esac
+            done
+            ls -la
+            cd - >/dev/null
+          fi
+          dmg_dir=__temp/tauri_dist/release/bundle/dmg
+          if [ -d "$dmg_dir" ]; then
+            cd "$dmg_dir"
+            for f in *.dmg; do
+              [ -e "$f" ] || continue
+              case "$f" in
+                *aarch64*|*x64*) ;;
+                *) mv "$f" "${TARGET}-${f}" ;;
+              esac
+            done
+            ls -la
+            cd - >/dev/null
+          fi
+
+      # Artifact paths: Release builds output to __temp/tauri_dist (non-Windows
+      # cross-target builds use __temp/tauri_dist/<triple>)
+      # include updater signatures (.sig) and optional nsis.zip updater bundles
       - name: Upload Windows artifacts
+        if: matrix.os == 'windows-latest'
         uses: actions/upload-artifact@v4
         with:
           name: rv-windows-x86_64-pc-windows-msvc
           if-no-files-found: error
           path: |
             __temp/tauri_dist/release/bundle/nsis/*.exe
+            __temp/tauri_dist/release/bundle/nsis/*.exe.sig
+            __temp/tauri_dist/release/bundle/nsis/*.nsis.zip
+            __temp/tauri_dist/release/bundle/nsis/*.nsis.zip.sig
+
+      - name: Upload macOS artifacts
+        if: runner.os == 'macOS'
+        uses: actions/upload-artifact@v4
+        with:
+          name: rv-macos-${{ matrix.rust-target }}
+          if-no-files-found: error
+          path: |
+            __temp/tauri_dist/release/bundle/dmg/*.dmg
+            __temp/tauri_dist/release/bundle/macos/*.app.tar.gz
+            __temp/tauri_dist/release/bundle/macos/*.app.tar.gz.sig

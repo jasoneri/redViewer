@@ -9,12 +9,17 @@
 #   ./build-desktop.sh -t installer          # Stage 1 only: build rvInstaller
 #   ./build-desktop.sh -t bundle             # Stage 2 only: build app (requires Stage 1 output)
 #   ./build-desktop.sh -s                    # Skip frontend build
+#   ./build-desktop.sh --signed              # Force updater artifact signing (needs TAURI_SIGNING_PRIVATE_KEY)
+#
+# Updater artifacts (.sig) are auto-enabled when TAURI_SIGNING_PRIVATE_KEY is set
+# (CI injects it); local builds without the key skip them so the build exits green.
 
 set -euo pipefail
 
 SKIP_FRONTEND=false
 TARGET="all"  # all, installer, bundle
 CROSS_TARGET=""
+SIGNED=false
 
 find_windows_command() {
     local name="$1"
@@ -88,6 +93,10 @@ while [[ $# -gt 0 ]]; do
         --cross-target)
             CROSS_TARGET="$2"
             shift 2
+            ;;
+        --signed)
+            SIGNED=true
+            shift
             ;;
         *)
             echo "Unknown option: $1"
@@ -434,11 +443,27 @@ build_tauri() {
     cd "$TAURI_DIR/src-tauri"
 
     local target_dir="$PROJECT_ROOT/__temp/tauri_dist"
-    echo "Building release (output to $target_dir)..."
-    if [ -n "$CROSS_TARGET" ]; then
-        CARGO_TARGET_DIR="$target_dir" cargo tauri build --target "$CROSS_TARGET"
+
+    # Updater artifacts (.sig) require TAURI_SIGNING_PRIVATE_KEY; auto-enable
+    # only when the key is present (CI), or when --signed is passed explicitly.
+    if [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ] || [ "$SIGNED" = true ]; then
+        echo "Building release (output to $target_dir)..."
+        if [ -n "$CROSS_TARGET" ]; then
+            CARGO_TARGET_DIR="$target_dir" cargo tauri build --target "$CROSS_TARGET"
+        else
+            CARGO_TARGET_DIR="$target_dir" cargo tauri build
+        fi
     else
-        CARGO_TARGET_DIR="$target_dir" cargo tauri build
+        echo "Updater signing key not set; building without .sig artifacts"
+        mkdir -p "$PROJECT_ROOT/__temp"
+        local override_file="$PROJECT_ROOT/__temp/tauri_updater_override.json"
+        printf '%s\n' '{"bundle":{"createUpdaterArtifacts":false}}' > "$override_file"
+        echo "Building release (output to $target_dir)..."
+        if [ -n "$CROSS_TARGET" ]; then
+            CARGO_TARGET_DIR="$target_dir" cargo tauri build --target "$CROSS_TARGET" -c "$override_file"
+        else
+            CARGO_TARGET_DIR="$target_dir" cargo tauri build -c "$override_file"
+        fi
     fi
 
     echo "Tauri build completed"

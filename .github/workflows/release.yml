@@ -60,8 +60,15 @@ jobs:
         body_path: full_body.md
         draft: true
         prerelease: ${{ steps.compose_notes.outputs.is_beta == 'true' }}
-        fail_on_unmatched_files: true
+        # .nsis.zip only appears with createUpdaterArtifacts=v1Compatible; .exe.sig is the v2 default.
+        fail_on_unmatched_files: false
         files: |
           artifacts/**/*.exe
+          artifacts/**/*.exe.sig
+          artifacts/**/*.nsis.zip
+          artifacts/**/*.nsis.zip.sig
+          artifacts/**/*.dmg
+          artifacts/**/*.app.tar.gz
+          artifacts/**/*.app.tar.gz.sig
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

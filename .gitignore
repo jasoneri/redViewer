@@ -70,10 +70,14 @@ codecov*
 docs/.vitepress/dist
 docs/.vitepress/cache
 *.lock
+# 全局 gitignore (~/.config/git/ignore 的 `.*/`) 会把整个 .github/ 隐藏，
+# 导致新增的 workflow 在 git status 里不可见；仓库级规则优先级更高，显式放行。
+!.github/
 deploy/stage/src/
 deploy/assets/icons
 test*/
 deploy/mobile/src-tauri/gen/
+deploy/tauri/.tauri/
 # Android build artifacts
 build/
 *.apk

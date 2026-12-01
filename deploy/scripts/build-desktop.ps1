@@ -8,9 +8,14 @@
 #   .\build-desktop.ps1 -Target Installer    # Stage 1 only: build rvInstaller.exe
 #   .\build-desktop.ps1 -Target Bundle       # Stage 2 only: build NSIS (requires Stage 1 output)
 #   .\build-desktop.ps1 -SkipFrontend        # Skip frontend build (use existing dist)
+#   .\build-desktop.ps1 -Signed              # Force updater artifact signing (needs TAURI_SIGNING_PRIVATE_KEY)
+#
+# Updater artifacts (.sig) are auto-enabled when TAURI_SIGNING_PRIVATE_KEY is set
+# (CI injects it); local builds without the key skip them so desktop:pack exits green.
 
 param(
     [switch]$SkipFrontend,
+    [switch]$Signed,
     [ValidateSet('All', 'Installer', 'Bundle')]
     [string]$Target = 'All'
 )
@@ -342,8 +347,23 @@ function Build-Tauri {
     Push-Location $srcTauriDir
     try {
         $env:CARGO_TARGET_DIR = "$ProjectRoot/__temp/tauri_dist"
-        Write-Host "Building release (output to $env:CARGO_TARGET_DIR)..."
-        cargo tauri build
+
+        # Updater artifacts (.sig) require TAURI_SIGNING_PRIVATE_KEY; auto-enable
+        # only when the key is present (CI), or when -Signed is passed explicitly.
+        # The override goes through a config FILE, not an inline -c JSON string:
+        # embedded quotes get eaten by native-arg passing on Windows PowerShell 5.1.
+        if ($env:TAURI_SIGNING_PRIVATE_KEY -or $Signed) {
+            Write-Host "Building release (output to $env:CARGO_TARGET_DIR)..."
+            cargo tauri build
+        } else {
+            Write-Host "Updater signing key not set; building without .sig artifacts" -ForegroundColor Yellow
+            $overridePath = Join-Path $ProjectRoot "__temp/tauri_updater_override.json"
+            New-Item -ItemType Directory -Force -Path (Split-Path $overridePath) | Out-Null
+            # .NET write keeps Windows PowerShell 5.1 compatible (utf8NoBOM needs pwsh 7)
+            [System.IO.File]::WriteAllText($overridePath, '{"bundle":{"createUpdaterArtifacts":false}}')
+            Write-Host "Building release (output to $env:CARGO_TARGET_DIR)..."
+            cargo tauri build -c $overridePath
+        }
         if ($LASTEXITCODE -ne 0) {
             Write-Error "Cargo Tauri build (release) failed with exit code $LASTEXITCODE"
             exit 1
