@@ -44,6 +44,8 @@ jobs:
         run: bun install
       
       - name: Build VitePress docs
+        env:
+          VITE_AFF_CONFIG_URL: ${{ vars.VITE_AFF_CONFIG_URL || 'https://aff-rv.101114105.xyz/api/aff/config' }}
         run: bun run docs:build
       
       - name: Deploy to Cloudflare Pages

@@ -73,6 +73,14 @@ docs/.vitepress/cache
 # 全局 gitignore (~/.config/git/ignore 的 `.*/`) 会把整个 .github/ 隐藏，
 # 导致新增的 workflow 在 git status 里不可见；仓库级规则优先级更高，显式放行。
 !.github/
+# 同理放行 docs/.vitepress/ 下纳入版本库的源码；AFF-*.md 研究/交接笔记、dist、cache 仍保持忽略。
+!docs/.vitepress/
+!docs/.vitepress/shared/
+!docs/.vitepress/shared/aff.js
+!docs/.vitepress/theme/
+!docs/.vitepress/theme/components/
+!docs/.vitepress/theme/components/AffCards.vue
+docs/.vitepress/shared/AFF-*.md
 deploy/stage/src/
 deploy/assets/icons
 test*/

@@ -13,6 +13,7 @@ export default defineConfig({
   title: 'redViewer',
   description: '轻简风漫画阅读器文档',
   lang: 'zh-CN',
+  srcExclude: ['**/security.d/**'],
   
   head: [
     ['link', { rel: 'icon', href: '/logo.png' }]

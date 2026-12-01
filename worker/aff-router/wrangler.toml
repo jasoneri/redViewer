@@ -1,0 +1,11 @@
+name = "aff-router"
+main = "src/index.mjs"
+compatibility_date = "2026-11-01"
+routes = [{ pattern = "aff-rv.101114105.xyz", custom_domain = true }]
+
+# Secrets 通过 `wrangler secret put <NAME>` 注入，不写入本文件：
+#   ADMIN_TOKEN        = {{SECRET_AFF_ADMIN_TOKEN}}
+#   ALERT_WEBHOOK_URL  = {{SECRET_ALERT_WEBHOOK_URL}}（可选）
+[[kv_namespaces]]
+binding = "AFF_KV"
+id = "{{SECRET_CF_KV_NAMESPACE_ID}}"
