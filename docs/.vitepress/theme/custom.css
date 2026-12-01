@@ -1,45 +1,70 @@
+/* 上下两个 hbox：第1行=封面+logo，第2行=视频+文案 */
 .VPHome {
-  display: grid;
-  grid-template-columns: minmax(280px, 470px) minmax(0, 1fr);
-  column-gap: 48px;
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
+  column-gap: 48px;
+  row-gap: 24px;
   width: min(100%, 1180px);
   margin: 0 auto;
   padding: 36px 48px 96px;
 }
 
-.VPHome .VPHero {
-  grid-column: 2;
-  grid-row: 1;
-  min-width: 0;
-  padding: 0;
-  margin: 0;
-}
-
-.VPHome .vp-doc.container {
-  grid-column: 1;
-  grid-row: 1;
-  width: 100%;
-  min-width: 0;
-  padding: 0;
-  margin: 0;
-}
-
+/* 拍平包裹层，让封面/视频/logo/文案成为 .VPHome 的直接 flex item */
+.VPHome .vp-doc.container,
+.VPHome .vp-doc.container div:has(.home-app-preview),
+.home-app-preview,
+.VPHome .VPHero,
 .VPHero.has-image .container {
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  width: 100%;
-  max-width: none;
-  padding: 0;
+  display: contents;
+}
+
+/* 第1行：左上=封面（格宽自动=图片宽度，高=logo 的 1.2 倍 360），右上=logo */
+.home-app-preview a {
+  order: 1;
+  display: block;
+  flex: 0 0 auto;
+  height: 360px;
+}
+
+.home-app-preview a img {
+  display: block;
+  width: auto;
+  height: 100%;
+  border-radius: 12px;
 }
 
 .VPHero.has-image .image {
-  order: 1;
-  position: relative;
-  width: min(100%, 320px);
-  height: 300px;
-  margin: 0 auto 20px;
+  order: 2;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 1 1 calc(100% - 242px);
+  min-width: 0;
+  height: 360px;
+  margin: 0;
+}
+
+/* 第2行：左下=横屏视频，右下=文案（撑满剩余宽度） */
+.home-app-preview > video {
+  order: 3;
+  display: block;
+  flex: 0 0 470px;
+  width: 470px;
+  height: auto;
+  /* 比例与封面 523x265 一致：盒子高度恒定，元数据未加载也不跳变、poster 不被拉伸 */
+  aspect-ratio: 523 / 265;
+  object-fit: cover;
+  border-radius: 12px;
+}
+
+.VPHome .VPHero.has-image .main {
+  order: 4;
+  flex: 1 1 calc(100% - 518px);
+  min-width: 0;
+  width: auto;
+  max-width: none;
+  margin: 0;
 }
 
 .VPHero.has-image .image-container {
@@ -60,36 +85,7 @@
   transform: translate(-50%, -50%);
 }
 
-.VPHero.has-image .main {
-  display: flex;
-  flex-direction: column;
-  order: 2;
-  width: 100%;
-  max-width: none;
-  position: static;
-}
-
-.VPHero.has-image .actions {
-  order: 1;
-}
-
-.home-app-preview {
-  width: 100%;
-}
-
-.home-app-preview a {
-  display: block;
-}
-
-.home-app-preview img {
-  display: block;
-  width: 100%;
-  height: auto;
-  border-radius: 12px;
-}
-
 .home-demo {
-  order: 2;
   width: 100%;
   margin-top: 12px;
 }
@@ -112,25 +108,136 @@
 
 .home-demo__btn:hover { transform: translateY(-1px); }
 
-@media (max-width: 768px) {
-  .VPHome {
+/* 文档页 demo 双视频：竖屏居左（通高），横屏落右下，右上留空 */
+.mobile-demo-pair {
+  display: grid;
+  grid-template-columns: 300px 364px;
+  grid-template-rows: minmax(0, 1fr) auto;
+  column-gap: 24px;
+  justify-content: space-between;
+  margin: 20px 0;
+  /* 两个视频尺寸全部固定，任何宽度下都不压缩 */
+  --portrait-w: 300px;
+  --portrait-h: calc(var(--portrait-w) * (1850 / 960));
+  --landscape-w: 364px;
+  --landscape-h: calc(var(--landscape-w) * (265 / 523));
+  /* 横屏上抬量 = 竖屏高度 × 该系数（对齐竖屏字幕区上沿，可按需微调） */
+  --landscape-raise: -0.07;
+}
+
+/* 双写类名提高优先级，压过组件 scoped 样式里的 width:min(100%, …)，保证尺寸不被容器压缩 */
+.mobile-demo-pair.mobile-demo-pair > :first-child {
+  grid-column: 1;
+  grid-row: 1 / span 2;
+  align-self: start;
+  width: var(--portrait-w);
+  min-width: var(--portrait-w);
+  height: var(--portrait-h);
+  max-width: none;
+}
+
+/* 横屏贴右下，并按竖屏高度的百分比上抬：视觉底部对齐竖屏字幕区上沿（translate 不参与布局，不影响下方正文） */
+.mobile-demo-pair.mobile-demo-pair > :last-child {
+  grid-column: 2;
+  grid-row: 2;
+  align-self: end;
+  justify-self: end;
+  width: var(--landscape-w);
+  min-width: var(--landscape-w);
+  height: var(--landscape-h);
+  max-width: none;
+  margin-left: auto;
+  margin-right: 0;
+  translate: 0 calc(var(--portrait-h) * var(--landscape-raise));
+}
+
+@media (max-width: 1200px) {
+  /* 容器不够宽时改为堆叠：两个视频始终保持原尺寸，绝不压缩（容器可横向滚动） */
+  .mobile-demo-pair {
     grid-template-columns: 1fr;
-    row-gap: 32px;
+    grid-template-rows: auto auto;
+    row-gap: 16px;
+    justify-content: center;
+    overflow-x: auto;
+  }
+
+  .mobile-demo-pair.mobile-demo-pair > :first-child,
+  .mobile-demo-pair.mobile-demo-pair > :last-child {
+    grid-column: 1;
+    grid-row: auto;
+    justify-self: center;
+    translate: none;
+  }
+}
+
+@media (max-width: 1024px) {
+
+  .VPHome {
+    flex-direction: column;
+    align-items: stretch;
+    row-gap: 24px;
     padding: 24px 24px 72px;
   }
 
-  .VPHome .VPHero {
-    grid-column: 1;
-    grid-row: 1;
+  /* 封面：高 320 驱动、宽按比例，避免竖图在窄屏被拉成超长 */
+  .VPHome .home-app-preview a {
+    order: 1;
+    flex: 0 0 auto;
+    width: auto;
+    height: 320px;
   }
 
-  .VPHome .vp-doc.container {
-    grid-column: 1;
-    grid-row: 2;
-  }
-
-  .home-app-preview {
-    max-width: 470px;
+  .VPHome .home-app-preview a img {
+    width: auto;
+    max-width: 100%;
+    height: 100%;
     margin: 0 auto;
   }
+
+  /* 横屏视频：固定比例不拉伸，窄屏等比缩小、水平居中 */
+  .VPHome .home-app-preview > video {
+    order: 2;
+    flex: 0 0 auto;
+    width: 100%;
+    max-width: 470px;
+    height: auto;
+    aspect-ratio: 523 / 265;
+    object-fit: cover;
+    margin: 0 auto;
+  }
+
+  /* logo 通栏，去掉固定 360 高，缩到 200 内 */
+  .VPHome .VPHero.has-image .image {
+    order: 3;
+    flex: 0 0 auto;
+    width: 100%;
+    height: auto;
+    padding: 8px 0;
+  }
+
+  .VPHome .VPHero.has-image .image-container {
+    width: 200px;
+    height: 200px;
+  }
+
+  .VPHome .VPHero.has-image .image-src {
+    width: 100%;
+    height: 100%;
+    max-width: 100%;
+    max-height: 100%;
+  }
+
+  /* 文案通栏，解除 calc 限宽；顺手消掉 actions 默认 -6px 负边距 */
+  .VPHome .VPHero.has-image .main {
+    order: 4;
+    flex: 0 0 auto;
+    width: 100%;
+    max-width: none;
+  }
+
+  .VPHome .VPHero.has-image .actions {
+    margin-left: 0;
+    margin-right: 0;
+  }
 }
+

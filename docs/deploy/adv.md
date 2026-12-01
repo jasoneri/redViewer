@@ -84,7 +84,7 @@
 
 ::: tip `VITE_BACKEND_URL` 是保底后端 url
 - 不要在地址末尾添加斜杠 `/`
-- 示例：`https://api.mycomic.com` 或 `http://192.168.1.100:12345`
+- 示例：`https://api.mycomic.com` 或 `http://192.168.x.x:12345`
 :::
 
 点击 **"保存并部署"**，等待构建完成，如无意外可以验证去耍了
