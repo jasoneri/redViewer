@@ -79,11 +79,12 @@ export type LibraryDrawerLinks = {
   docs: string
   faq: string
   issues: string
-  releases: string
 }
 
 export type LeftDrawerActions = {
   changeFilesystemExpandedKeys: (keys: FilesystemExpandedKeys) => void
+  /** 应用内检查更新（读 updater feed，有更新则打开 APK 下载页）。 */
+  checkAppUpdate: () => Promise<void> | void
   clearCache: () => Promise<void> | void
   clearCacheQueue: () => void
   cleanupInvalidCache: () => Promise<void> | void
@@ -439,7 +440,7 @@ function LibraryDrawerCards({
               <CustomIcon name="changelog" size={18} />
               <span>更新日志</span>
             </button>
-            <button type="button" className="drawer-action-card" onClick={() => void actions.openExternalLink(links.releases, '检查更新')}>
+            <button type="button" className="drawer-action-card" aria-label="检查更新" onClick={() => void actions.checkAppUpdate()}>
               <CustomIcon name="releaseCheck" size={18} />
               <span>检查更新</span>
             </button>

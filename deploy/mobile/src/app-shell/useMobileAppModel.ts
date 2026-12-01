@@ -1,5 +1,7 @@
 import { invoke } from '@tauri-apps/api/core'
+import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { createElement, useEffect, useMemo, useRef, useState } from 'react'
+import { appLog } from './appLog'
 import type { AppState } from './useAppState'
 import { useMobileWorkspaceLifecycleModel } from './useAppWorkspaceLifecycle'
 import { useMicroHeaderStatus } from './useMicroHeaderStatus'
@@ -14,9 +16,9 @@ import {
   FAQ_URL,
   ISSUES_URL,
   MENU_LOGO_SRC,
-  RELEASES_URL,
   WEBDAV_ENTRY_ENABLED,
 } from './appMeta'
+import { UPDATE_FEED_URL, checkForUpdate } from './updateCheck'
 import { compactPathTail, useMobileAppShellControllerModel } from './useAppShellController'
 import { clearSkinAssetsCache, restoreCustomSettingsStorage, setSelectedSkinId } from './customSettingsStorage'
 import { getCgsStatusKey, getCgsStatusPercent, loadCgsMcpLlmConfig, loadCgsMcpPreferenceState } from '../acquire-workspace/acquireCore'
@@ -275,6 +277,90 @@ export function useMobileAppModel(appState: AppState, options?: { onRootSecretSa
     showCgsStatusToast,
     toast,
   } = useToastController()
+
+  // 防重入：feed 未返回前再点一次「检查更新」直接忽略，避免连点弹出两个下载页。
+  const appUpdateCheckingRef = useRef(false)
+
+  /**
+   * 应用内检查更新：读 updater feed 比对版本 → 应用内下载 APK（带进度）→ 拉起系统安装器。
+   *
+   * 浏览器预览（无 Tauri IPC）没有下载器和安装器，只能退回 window.open 打开下载页。
+   */
+  async function checkAppUpdate() {
+    if (appUpdateCheckingRef.current) return
+    appUpdateCheckingRef.current = true
+    // 每一步都落 rv.log：这条链路跨网络、文件下载和 JNI 安装调度，只靠 UI 现象无法定位卡在哪。
+    appLog.info(`[update] check start current=${appVersion} feed=${UPDATE_FEED_URL}`)
+    let unlistenProgress: UnlistenFn | undefined
+    try {
+      // Tauri 内走 Rust reqwest 拉 feed：GitHub Release 的 302 跳转不带 CORS 头，
+      // WebView fetch 会 TypeError: Failed to fetch（真机已实测）。
+      const inTauriRuntime = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
+      const result = await checkForUpdate({
+        currentVersion: appVersion,
+        loadFeedText: inTauriRuntime
+          ? () => invoke<string>('fetch_update_feed', { url: UPDATE_FEED_URL })
+          : undefined,
+      })
+      if (result.status === 'upToDate') {
+        appLog.info(`[update] up-to-date current=${result.current} latest=${result.latest}`)
+        show('ok', `已是最新版本 ver ${result.current}`)
+        return
+      }
+
+      appLog.info(`[update] available latest=${result.latest} url=${result.downloadUrl} inTauri=${inTauriRuntime}`)
+      if (!inTauriRuntime) {
+        show('ok', `发现新版本 v${result.latest}，正在打开下载`)
+        let opened = false
+        try {
+          opened = Boolean(window.open(result.downloadUrl, '_blank', 'noopener,noreferrer'))
+        } catch {
+          opened = false
+        }
+        if (!opened) {
+          appLog.error('[update] window.open failed in browser preview')
+          show('error', `下载页打开失败，请手动访问 ${result.downloadUrl}`)
+        }
+        return
+      }
+
+      show('ok', `发现新版本 v${result.latest}，开始下载`)
+      unlistenProgress = await listen<{ downloaded: number; total: number }>(
+        'update-download-progress',
+        (event) => {
+          const { downloaded, total } = event.payload
+          if (!total || total <= 0) {
+            // 服务端没给 Content-Length：拿 0 当分母会永远停在 0%，改报已下字节数。
+            show('ok', `正在下载 ${(downloaded / 1048576).toFixed(1)} MB`)
+            return
+          }
+          const percent = Math.min(100, Math.floor((downloaded / total) * 100))
+          show('ok', `下载 ${percent}%`)
+        },
+      )
+
+      const outcome = await invoke<string>('download_and_install_update', {
+        url: result.downloadUrl,
+        version: result.latest,
+        expectedSha256: result.expectedSha256 ?? null,
+      })
+      appLog.info(`[update] install outcome=${outcome}`)
+      if (outcome === 'needs_permission') {
+        show('warn', '请允许本应用安装未知应用后重试')
+      } else if (outcome === 'installing') {
+        show('ok', '已下载，请在弹出的安装器里确认')
+      } else {
+        // 未知返回值不吞掉：留着原文，下一次排查能直接看出后端改了什么。
+        show('ok', `更新流程返回 ${outcome}`)
+      }
+    } catch (error) {
+      appLog.error('[update] in-app update failed', error)
+      show('error', error instanceof Error ? error.message : '检查更新失败')
+    } finally {
+      unlistenProgress?.()
+      appUpdateCheckingRef.current = false
+    }
+  }
 
   // PRD R4：数组长度 = 图数，未探测/探测失败的位一律 'normal'（稀疏数组按索引补齐）。
   // 探测结果由 runtime.probeReaderImage 在 img onLoad 时写入 readerImgTypes；位置锚点始终是 imagePageIndex。
@@ -770,10 +856,10 @@ export function useMobileAppModel(appState: AppState, options?: { onRootSecretSa
       docs: DOCS_URL,
       faq: FAQ_URL,
       issues: ISSUES_URL,
-      releases: RELEASES_URL,
     },
     actions: {
       changeFilesystemExpandedKeys,
+      checkAppUpdate,
       clearCache,
       clearCacheQueue,
       cleanupInvalidCache,

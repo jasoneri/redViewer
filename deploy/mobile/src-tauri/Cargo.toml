@@ -31,6 +31,7 @@ futures-util = { version = "0.3", default-features = false, features = ["std"] }
 quick-xml = "0.38"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.10"
 # `time` is needed for the retry backoff. It currently resolves anyway through feature
 # unification with other crates in the graph, but relying on that would break the moment
 # a dependency drops it, so it is declared here.
@@ -52,6 +53,9 @@ time = { version = "0.3", default-features = false, features = ["formatting", "m
 # "deflate-flate2-zlib-rs"], where zopfli is write-only. `deflate-flate2` is the
 # decode-side gate in zip's src/compression.rs for `CompressionMethod::Deflated`.
 zip = { version = "9.0.5", default-features = false, features = ["deflate-flate2"] }
+# 应用内「检查更新」需要在系统浏览器里打开 APK 下载地址。Android WebView 会拦掉
+# `window.open`（Tauri 2 默认不实现新窗口），必须走 intent，故引入官方 opener 插件。
+tauri-plugin-opener = "2"
 # zip pulls flate2 with default-features = false, which leaves it with no backend
 # compiled in at all (its own `default` is ["rust_backend"]). Selecting the backend is
 # therefore our job. `rust_backend` is miniz_oxide: pure Rust, so the aarch64-linux-android

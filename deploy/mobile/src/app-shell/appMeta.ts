@@ -34,7 +34,6 @@ export const APP_AUTHOR = 'jsoneri'
 export const DOCS_URL = 'https://rv.101114105.xyz/guide/mobile'
 export const CHANGELOG_URL = 'https://rv.101114105.xyz/changelog'
 export const FAQ_URL = 'https://rv.101114105.xyz/faq'
-export const RELEASES_URL = 'https://github.com/jasoneri/redViewer/releases'
 export const ISSUES_URL = 'https://github.com/jasoneri/redViewer/issues'
 export const CURRENT_LANGUAGE_LABEL = '简体中文'
 

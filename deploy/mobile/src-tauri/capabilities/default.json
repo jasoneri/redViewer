@@ -6,6 +6,7 @@
   "permissions": [
     "core:default",
     "core:path:default",
-    "core:event:default"
+    "core:event:default",
+    "opener:default"
   ]
 }

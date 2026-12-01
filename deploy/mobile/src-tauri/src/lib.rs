@@ -42,6 +42,8 @@ pub mod webdav_test_support {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        // Android WebView 拦掉 window.open；打开 APK 下载地址必须走 intent。
+        .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             use tauri::Manager;
             // 落盘日志必须最先初始化：后面的任何 setup 失败、命令 panic 都要有记录。
@@ -119,6 +121,8 @@ pub fn run() {
             webdav_remove_chapter,
             webdav_verify,
             set_reader_orientation,
+            download_and_install_update,
+            fetch_update_feed,
             reader_system_bars,
             app_log_append,
             app_log_tail,
@@ -863,6 +867,345 @@ fn apply_reader_orientation(mode: i32) -> Result<i32, String> {
 
     log::info!("阅读方向 {mode} → 回读 {applied}");
     Ok(applied)
+}
+
+// ===== 应用内升级：下载 APK → 拉起系统安装器 =====
+
+#[cfg(target_os = "android")]
+/// The Kotlin object that owns the install hand-off, in `android-custom/ApkInstaller.kt`.
+const APK_INSTALLER_CLASS: &str = "jsoneri/redviewer/mobile/ApkInstaller";
+
+/// 主线程上「查未知来源权限 + 拉安装器」的上限。安装只是 `startActivity`，正常在毫秒级
+/// 返回；超过这个时间说明主 looper 已被别的东西卡住，继续 `recv()` 只会把 JS 的 promise
+/// 和下载进度一起挂死。
+#[cfg(target_os = "android")]
+const APK_INSTALLER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
+
+/// 进度事件的节流粒度：244 KiB 级的 APK 若按每个 chunk emit，WebView 侧的事件队列会先崩。
+#[cfg(target_os = "android")]
+const DOWNLOAD_PROGRESS_STEP_BYTES: u64 = 256 * 1024;
+
+/// 一个真实 APK 不可能小于 1 MiB。比这更小的一律当「下到了错误页/重定向页」处理。
+#[cfg(target_os = "android")]
+const MIN_APK_BYTES: u64 = 1024 * 1024;
+
+/// `update-download-progress` / `update-download-finished` 的事件负载。
+///
+/// `total` 为 0 表示服务端没给 `Content-Length`（chunked）：前端据此改显示「已下 MB」，
+/// 否则会拿 0 当分母算出永远停在 0% 的进度。
+#[cfg(target_os = "android")]
+#[derive(Clone, serde::Serialize)]
+struct UpdateDownloadProgress {
+    downloaded: u64,
+    total: u64,
+}
+
+/// 应用内升级：流式下载 APK 到缓存目录，校验通过后交给 Kotlin 侧拉起系统安装器。
+///
+/// 返回值是前端要区分处理的两种状态：
+/// - `"installing"`：安装器已拉起；
+/// - `"needs_permission"`：缺「安装未知应用」权限，已打开设置页，用户授权后需重试。
+///
+/// 下载错误一律走 `Err`（含 HTTP 非 2xx、内容不是 APK）：前端把 Err 文案直接展示给用户，
+/// 所以这里每个分支都写成可读的中文，而不是 `err.to_string()` 的英文原文。
+/// 拉取更新 feed 的原始 JSON。
+///
+/// WebView 里直接 `fetch` GitHub Release 资产会踩 CORS：`github.com` 的 302 跳转到
+/// `release-assets.githubusercontent.com` 时响应不带 `access-control-allow-origin`，
+/// 浏览器侧报 `TypeError: Failed to fetch`（服务器日志却能看到请求）。走 Rust 的
+/// reqwest 没有同源限制，与桌面端 plugin-updater 的行为一致，生产环境同样适用。
+#[tauri::command]
+async fn fetch_update_feed(url: String) -> Result<String, String> {
+    if !is_allowed_update_url(&url) {
+        return Err(String::from("更新源地址不受信任（仅允许 https 或本机回环地址）"));
+    }
+    log::info!("[update] 拉取 feed {url}");
+    let client = reqwest::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .timeout(std::time::Duration::from_secs(20))
+        .build()
+        .map_err(|err| format!("创建 HTTP 客户端失败: {err}"))?;
+    let response = client
+        .get(&url)
+        .send()
+        .await
+        .map_err(|err| format!("请求更新源失败: {err}"))?;
+    if !response.status().is_success() {
+        return Err(format!("更新源返回 HTTP {}", response.status()));
+    }
+    response
+        .text()
+        .await
+        .map_err(|err| format!("读取更新源失败: {err}"))
+}
+
+fn is_allowed_update_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    trimmed.starts_with("https://")
+        || trimmed.starts_with("http://127.0.0.1:")
+        || trimmed.starts_with("http://127.0.0.1/")
+        || trimmed.starts_with("http://localhost:")
+        || trimmed.starts_with("http://localhost/")
+}
+
+#[tauri::command]
+async fn download_and_install_update(
+    app: tauri::AppHandle,
+    url: String,
+    version: String,
+    expected_sha256: Option<String>,
+) -> Result<String, String> {
+    #[cfg(target_os = "android")]
+    {
+        use futures_util::StreamExt;
+        use sha2::{Digest, Sha256};
+        use tauri::{Emitter, Manager};
+        use tokio::io::AsyncWriteExt;
+
+        if !is_allowed_update_url(&url) {
+            return Err(String::from("安装包下载地址不受信任（仅允许 https 或本机回环地址）"));
+        }
+        let normalized_expected_sha = expected_sha256
+            .map(|value| value.trim().to_ascii_lowercase())
+            .filter(|value| !value.is_empty());
+        if let Some(ref hex) = normalized_expected_sha {
+            if hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err(String::from("更新源提供的安装包 SHA-256 校验值格式无效"));
+            }
+        }
+
+        log::info!("[update] 应用内升级开始 version={version} url={url}");
+        let cache_dir = app
+            .path()
+            .app_cache_dir()
+            .map_err(|err| format!("取应用缓存目录失败: {err}"))?;
+        std::fs::create_dir_all(&cache_dir).map_err(|err| format!("创建缓存目录失败: {err}"))?;
+
+        // 版本号来自远端 feed，只保留文件名安全字符：带 `/` 或 `:` 的 version 会让
+        // `join` 变成子路径甚至绝对路径，安装时 FileProvider 也拒绝提供缓存目录之外的文件。
+        let safe_version: String = version
+            .chars()
+            .map(|ch| {
+                if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_') {
+                    ch
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let apk_path = cache_dir.join(format!("rv-{safe_version}.apk"));
+        // 先写 `.part`：中途失败/进程被杀时，半截文件不会顶掉上一份可用的完整包。
+        let part_path = cache_dir.join(format!("rv-{safe_version}.apk.part"));
+
+        let client = reqwest::Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(15))
+            .read_timeout(std::time::Duration::from_secs(30))
+            .timeout(std::time::Duration::from_secs(300))
+            .build()
+            .map_err(|err| format!("创建 HTTP 客户端失败: {err}"))?;
+        let response = client
+            .get(&url)
+            .send()
+            .await
+            .map_err(|err| format!("下载请求失败: {err}"))?;
+        if !response.status().is_success() {
+            let status = response.status();
+            log::error!("[update] 下载失败 HTTP {status}");
+            return Err(format!("下载失败: HTTP {status}"));
+        }
+        let total = response.content_length().unwrap_or(0);
+        log::info!("[update] 响应 {}，Content-Length={total}", response.status());
+
+        let mut stream = response.bytes_stream();
+        let mut file = tokio::fs::File::create(&part_path)
+            .await
+            .map_err(|err| format!("创建临时文件失败: {err}"))?;
+        let mut hasher = Sha256::new();
+        let mut downloaded: u64 = 0;
+        let mut emitted_at: u64 = 0;
+        while let Some(chunk) = stream.next().await {
+            let chunk = match chunk {
+                Ok(chunk) => chunk,
+                Err(err) => {
+                    let _ = tokio::fs::remove_file(&part_path).await;
+                    log::error!("[update] 下载中断: {err}");
+                    return Err(format!("下载中断: {err}"));
+                }
+            };
+            if let Err(err) = file.write_all(&chunk).await {
+                let _ = tokio::fs::remove_file(&part_path).await;
+                log::error!("[update] 写安装包失败: {err}");
+                return Err(format!("写安装包失败: {err}"));
+            }
+            hasher.update(&chunk);
+            downloaded += chunk.len() as u64;
+            if downloaded - emitted_at >= DOWNLOAD_PROGRESS_STEP_BYTES
+                || (total > 0 && downloaded >= total)
+            {
+                emitted_at = downloaded;
+                // 事件只是 UI 反馈，发不出去不该让下载失败。
+                let _ = app.emit(
+                    "update-download-progress",
+                    UpdateDownloadProgress { downloaded, total },
+                );
+            }
+        }
+        if let Err(err) = file.flush().await {
+            let _ = tokio::fs::remove_file(&part_path).await;
+            log::error!("[update] 刷新安装包缓存失败: {err}");
+            return Err(format!("写入安装包失败: {err}"));
+        }
+        drop(file);
+        log::info!("[update] 字节流结束 已下载={downloaded} 期望={total}");
+
+        // 长度 + `PK` 头双重校验：GitHub 的 release 在文件被删/网络被劫持时会回 200 的
+        // HTML 页，直接把它当 APK 交给安装器只会得到一句「解析软件包时出现问题」。
+        let size = std::fs::metadata(&part_path).map(|meta| meta.len()).unwrap_or(0);
+        let head = {
+            use std::io::Read;
+            let mut buffer = [0u8; 2];
+            match std::fs::File::open(&part_path) {
+                Ok(mut probe) => match probe.read_exact(&mut buffer) {
+                    Ok(()) => buffer,
+                    Err(_) => [0u8; 2],
+                },
+                Err(_) => [0u8; 2],
+            }
+        };
+        if size < MIN_APK_BYTES || &head != b"PK" {
+            let _ = std::fs::remove_file(&part_path);
+            log::error!("[update] 下载内容不是 APK：size={size} head={head:?}");
+            return Err(format!(
+                "下载内容不是有效安装包（{size} 字节，可能拿到的是错误页）"
+            ));
+        }
+        if let Some(expected_sha) = normalized_expected_sha {
+            let actual_sha: String = hasher
+                .finalize()
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect();
+            if actual_sha != expected_sha {
+                let _ = std::fs::remove_file(&part_path);
+                log::error!("[update] APK SHA-256 校验失败: expected={expected_sha} actual={actual_sha}");
+                return Err(String::from("安装包 SHA-256 校验失败，已中止安装"));
+            }
+        }
+        if let Err(err) = std::fs::rename(&part_path, &apk_path) {
+            let _ = std::fs::remove_file(&part_path);
+            log::error!("[update] 重命名安装包失败: {err}");
+            return Err(format!("重命名安装包失败: {err}"));
+        }
+        log::info!("[update] 下载完成 {}（{size} 字节）", apk_path.display());
+        let _ = app.emit(
+            "update-download-finished",
+            UpdateDownloadProgress { downloaded, total },
+        );
+
+        // JNI 与 `startActivity` 都必须在主线程：命令跑在 Tauri 的 async runtime 上，
+        // `run_on_main_thread` 只负责调度，结果经 channel 回传（与 set_reader_orientation 同构）。
+        let path_arg = apk_path.to_string_lossy().to_string();
+        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+        app.run_on_main_thread(move || {
+            // 发送失败只说明调用方已经放弃等待，没有可恢复的状态。
+            let _ = sender.send(install_apk_on_main_thread(&path_arg));
+        })
+        .map_err(|err| format!("无法调度 Android 主线程: {err}"))?;
+
+        let outcome = receiver
+            .recv_timeout(APK_INSTALLER_TIMEOUT)
+            .map_err(|err| format!("Android 主线程未在超时内完成安装调度: {err}"))??;
+        log::info!("[update] 安装流程返回 {outcome}");
+        Ok(outcome)
+    }
+
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (&app, &url, &version, &expected_sha256);
+        Err(String::from("应用内安装仅在 Android 上可用"))
+    }
+}
+
+/// 在主线程上完成「查权限 → 打开设置页 / 拉起安装器」。
+///
+/// 必须在 Android 主线程调用（`app.run_on_main_thread`）。`ndk-context` 由 tao 的 Android
+/// glue 在 `run()` 之前注册，因此这里的 `JavaVM`/`Context` 一定可用；Activity 判定是照
+/// `apply_reader_orientation` 的写法，宁可返回 Err 也不把 ClassCastException 抛给 Java。
+#[cfg(target_os = "android")]
+fn install_apk_on_main_thread(apk_path: &str) -> Result<String, String> {
+    use jni::objects::{JObject, JValue};
+
+    let ctx = ndk_context::android_context();
+    let vm = unsafe { jni::JavaVM::from_raw(ctx.vm().cast()) }
+        .map_err(|err| format!("获取 JavaVM 失败: {err}"))?;
+    let mut env = vm
+        .attach_current_thread()
+        .map_err(|err| format!("附加当前线程到 JVM 失败: {err}"))?;
+
+    let activity = unsafe { JObject::from_raw(ctx.context().cast()) };
+    let is_activity = env
+        .is_instance_of(&activity, "android/app/Activity")
+        .map_err(|err| format!("判断 Android 上下文类型失败: {err}"))?;
+    if !is_activity {
+        return Err(String::from("Android 上下文不是 Activity，无法拉起安装器"));
+    }
+
+    let class = find_app_class(&mut env, &activity, "ApkInstaller", APK_INSTALLER_CLASS)?;
+    let class_ref = env
+        .new_global_ref(&class)
+        .map_err(|err| format!("创建类全局引用失败: {err}"))?;
+
+    let allowed = env
+        .call_static_method(
+            &class_ref,
+            "canInstall",
+            "(Landroid/content/Context;)Z",
+            &[JValue::Object(&activity)],
+        )
+        .and_then(|value| value.z())
+        .map_err(|err| {
+            if env.exception_check().unwrap_or(false) {
+                let _ = env.exception_clear();
+            }
+            format!("调用 ApkInstaller.canInstall 失败: {err}")
+        })?;
+    log::info!("[update] canRequestPackageInstalls={allowed}");
+
+    if !allowed {
+        // 设置页打不开要如实报错：前端会提示「请允许后重试」，用户却看不到任何设置页时
+        // 这条提示等于死路。
+        env.call_static_method(
+            &class_ref,
+            "openInstallSettings",
+            "(Landroid/content/Context;)V",
+            &[JValue::Object(&activity)],
+        )
+        .map_err(|err| {
+            if env.exception_check().unwrap_or(false) {
+                let _ = env.exception_clear();
+            }
+            format!("调用 ApkInstaller.openInstallSettings 失败: {err}")
+        })?;
+        return Ok(String::from("needs_permission"));
+    }
+
+    let java_path = env
+        .new_string(apk_path)
+        .map_err(|err| format!("构造安装包路径字符串失败: {err}"))?;
+    let path_arg = JObject::from(java_path);
+    env.call_static_method(
+        &class_ref,
+        "install",
+        "(Landroid/content/Context;Ljava/lang/String;)V",
+        &[JValue::Object(&activity), JValue::Object(&path_arg)],
+    )
+    .map_err(|err| {
+        if env.exception_check().unwrap_or(false) {
+            let _ = env.exception_clear();
+        }
+        format!("调用 ApkInstaller.install 失败: {err}")
+    })?;
+    Ok(String::from("installing"))
 }
 
 /// 取一个 App 自己的 Kotlin 类。
