@@ -9,7 +9,7 @@
 use anyhow::{anyhow, Context};
 use axum::{
     body::Body,
-    extract::State,
+    extract::{ConnectInfo, State},
     http::{header, HeaderValue, Request, StatusCode, Uri},
     response::Response,
     routing::any,
@@ -185,11 +185,16 @@ impl WebServer {
 
             tracing::info!("Embedded web server listening at {}", task_url);
 
-            let server = axum::serve(listener, app.into_make_service()).with_graceful_shutdown(
-                async move {
-                    let _ = shutdown_rx.await;
-                },
-            );
+            // `into_make_service_with_connect_info` is required so the proxy can
+            // learn the real peer address. Without it every proxied request would
+            // carry the client's own (spoofable) forwarding headers to the backend.
+            let server = axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .with_graceful_shutdown(async move {
+                let _ = shutdown_rx.await;
+            });
 
             if let Err(e) = server.await {
                 panic!("embedded web server error ({}): {}", task_url, e);
@@ -233,9 +238,50 @@ struct AppState {
     client: Client<HttpConnector, Body>,
 }
 
+/// Header the backend uses to learn which client made the request.
+const FORWARDED_FOR: &str = "x-forwarded-for";
+/// CDN-style client-IP header; never trusted from a direct client.
+const CF_CONNECTING_IP: &str = "cf-connecting-ip";
+/// Other client-controlled identity headers. Nothing here is read by the backend
+/// today, but any of them would be a ready-made bypass the moment a future
+/// middleware starts honouring it, so they are dropped rather than forwarded.
+const STRIPPED_IDENTITY_HEADERS: [&str; 3] = ["forwarded", "x-real-ip", "true-client-ip"];
+
+/// Replace client-supplied forwarding headers with the real peer address.
+///
+/// This proxy listens on `0.0.0.0` and connects to the backend over loopback, so
+/// the backend sees every LAN client as `127.0.0.1`. The backend therefore has to
+/// trust `X-Forwarded-For`, which means this header must be authoritative: it is
+/// **overwritten**, never appended to, so a forged value supplied by the client
+/// cannot survive. Every other client-identifying header (`CF-Connecting-IP`,
+/// RFC 7239 `Forwarded`, `X-Real-IP`, `True-Client-IP`) is dropped outright,
+/// because no upstream in this deployment is trusted to set it.
+fn apply_peer_headers(headers: &mut header::HeaderMap, peer: SocketAddr) {
+    let forwarded_for = header::HeaderName::from_static(FORWARDED_FOR);
+
+    // Identity headers that only the proxy may set: drop them all first, whatever
+    // they hold, so a client cannot smuggle one through.
+    headers.remove(header::HeaderName::from_static(CF_CONNECTING_IP));
+    for name in STRIPPED_IDENTITY_HEADERS {
+        headers.remove(header::HeaderName::from_static(name));
+    }
+
+    // IP only (no port), and `insert` replaces every existing value.
+    match HeaderValue::from_str(&peer.ip().to_string()) {
+        Ok(value) => {
+            headers.insert(forwarded_for, value);
+        }
+        // Unreachable for a formatted IP, but never leave a stale client value behind.
+        Err(_) => {
+            headers.remove(&forwarded_for);
+        }
+    }
+}
+
 /// Proxy handler that forwards requests to the Python backend
 async fn proxy_to_backend(
     State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     mut req: Request<Body>,
 ) -> Result<Response<Body>, StatusCode> {
     let pq = req
@@ -257,6 +303,9 @@ async fn proxy_to_backend(
     );
     req.headers_mut().remove(header::CONNECTION);
 
+    // The client's identity must come from the socket, not from anything it sent.
+    apply_peer_headers(req.headers_mut(), peer);
+
     // Forward request to backend
     let res = state.client.request(req).await.map_err(|e| {
         tracing::warn!("proxy error: {}", e);
@@ -272,11 +321,85 @@ async fn proxy_to_backend(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::http::HeaderMap;
 
     #[test]
     fn web_server_config_default_values() {
         let cfg = WebServerConfig::default();
         assert_eq!(cfg.listen, SocketAddr::new(IpAddr::V4(Ipv4Addr::new(0, 0, 0, 0)), 8080));
         assert_eq!(cfg.backend_base, "http://127.0.0.1:12345");
+    }
+
+    fn peer() -> SocketAddr {
+        SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5)), 51234)
+    }
+
+    fn header_values(headers: &HeaderMap, name: &str) -> Vec<String> {
+        headers
+            .get_all(name)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// The reproduced bypass: a LAN client sends `X-Forwarded-For: 127.0.0.1`
+    /// (or nothing at all) through the desktop proxy. The outgoing request must
+    /// carry only the real peer IP.
+    #[test]
+    fn proxy_overwrites_client_supplied_forwarded_for() {
+        let mut headers = HeaderMap::new();
+        headers.insert(FORWARDED_FOR, HeaderValue::from_static("127.0.0.1"));
+        headers.insert(CF_CONNECTING_IP, HeaderValue::from_static("127.0.0.1"));
+
+        apply_peer_headers(&mut headers, peer());
+
+        assert_eq!(header_values(&headers, FORWARDED_FOR), vec!["10.0.0.5"]);
+        assert!(headers.get(CF_CONNECTING_IP).is_none(), "CF-Connecting-IP must be dropped");
+    }
+
+    /// Appending is not enough: a client can send several XFF values. Every one
+    /// of them must be gone, and exactly one value must remain.
+    #[test]
+    fn proxy_replaces_all_forwarded_for_values() {
+        let mut headers = HeaderMap::new();
+        headers.append(FORWARDED_FOR, HeaderValue::from_static("1.2.3.4"));
+        headers.append(FORWARDED_FOR, HeaderValue::from_static("127.0.0.1"));
+
+        apply_peer_headers(&mut headers, peer());
+
+        assert_eq!(header_values(&headers, FORWARDED_FOR), vec!["10.0.0.5"]);
+    }
+
+    /// A request with no forwarding header at all still gets the real peer IP,
+    /// which is the case the old code silently left empty.
+    #[test]
+    fn proxy_sets_forwarded_for_when_absent() {
+        let mut headers = HeaderMap::new();
+
+        apply_peer_headers(&mut headers, peer());
+
+        assert_eq!(header_values(&headers, FORWARDED_FOR), vec!["10.0.0.5"]);
+        assert!(headers.get(CF_CONNECTING_IP).is_none());
+    }
+
+    /// Every client-controlled identity header must be gone after the proxy, and
+    /// `X-Forwarded-For` must be the only identity value the backend can see.
+    #[test]
+    fn proxy_strips_all_client_identity_headers() {
+        let mut headers = HeaderMap::new();
+        headers.insert(FORWARDED_FOR, HeaderValue::from_static("127.0.0.1"));
+        headers.insert(CF_CONNECTING_IP, HeaderValue::from_static("127.0.0.1"));
+        headers.insert("forwarded", HeaderValue::from_static("for=127.0.0.1"));
+        headers.insert("x-real-ip", HeaderValue::from_static("127.0.0.1"));
+        headers.insert("true-client-ip", HeaderValue::from_static("127.0.0.1"));
+
+        apply_peer_headers(&mut headers, peer());
+
+        assert_eq!(header_values(&headers, FORWARDED_FOR), vec!["10.0.0.5"]);
+        for name in [CF_CONNECTING_IP, "forwarded", "x-real-ip", "true-client-ip"] {
+            assert!(headers.get(name).is_none(), "{name} must be dropped by the proxy");
+        }
+        assert_eq!(headers.len(), 1, "only X-Forwarded-For may survive");
     }
 }

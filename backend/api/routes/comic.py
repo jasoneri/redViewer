@@ -25,6 +25,24 @@ from api.routes.root import require_lock
 index_router = APIRouter(prefix='/comic')
 
 
+def resolve_within(root: Path, candidate: Path) -> Path:
+    """解析 candidate 并确保其位于 root 之内，阻止 ``..`` / 绝对路径穿越。
+
+    handle / cbz_image 的 book、ep 来自请求体或路径参数，属于不可信输入；
+    未做约束时 ``book=".."`` 会让删除/移动操作作用到漫画库的父目录。
+    """
+    try:
+        resolved_root = Path(root).resolve()
+        resolved = Path(candidate).resolve()
+    except (OSError, RuntimeError, ValueError):
+        raise HTTPException(400, "无效的路径")
+    # 必须是 root 内部的子路径；等于 root 本身也要拒绝——否则
+    # book="book1" + ep=".."（或 book="" / "."）会把整个漫画库当成一本书删掉。
+    if resolved == resolved_root or not resolved.is_relative_to(resolved_root):
+        raise HTTPException(400, "无效的路径")
+    return resolved
+
+
 async def ensure_library_loaded():
     if not lib_mgr.active_path:
         await lib_mgr.switch_library(backend.config.comic_path)
@@ -185,12 +203,13 @@ async def handle(request: Request, book: ComicHandleRequest):
     if not cache.backend.supports_static_mount():
         raise HTTPException(400, "当前存储后端不支持本地操作")
     book_name, ep_name = book.book, book.ep or ""
-    book_path = cache.backend.build_handle_path(cache.scan_path, book_name, ep_name)
+    book_path = resolve_within(cache.scan_path, cache.backend.build_handle_path(cache.scan_path, book_name, ep_name))
     if not book_path.exists():
         return not_found(ErrorMessages.book_not_exist(book_name))
     cache.backend.invalidate_book_cache(book_path)
-    series_dir = book_path.parent if ep_name else None
-    dest = cache.backend.build_save_path(book_name, book_path.name if ep_name else "")
+    series_dir = resolve_within(cache.scan_path, book_path.parent) if ep_name else None
+    dest = resolve_within(cache.backend.build_save_path("", ""),
+                          cache.backend.build_save_path(book_name, book_path.name if ep_name else ""))
     lp = asyncio.get_event_loop()
     lp.run_in_executor(executor, _handle_and_cleanup, book_path, book.handle, dest, series_dir)
     cache.set_handle(book_name, ep_name, book.handle)
@@ -204,6 +223,7 @@ async def get_cbz_image(book_name: str, image_path: str):
         cbz_path = scan_path / book_name[:-4] / book_name
     else:
         cbz_path = scan_path / book_name / image_path.split('/')[0]
+    cbz_path = resolve_within(scan_path, cbz_path)
     if not cbz_path.is_file() or cbz_path.suffix.lower() != '.cbz':
         return not_found("CBZ file not found")
     image_data = await asyncio.get_event_loop().run_in_executor(executor, get_cbz_cache().extract_image, cbz_path, image_path)
