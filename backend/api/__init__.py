@@ -5,6 +5,7 @@
 import asyncio
 import fnmatch
 import os
+from urllib.parse import urlparse
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request, Response
 from starlette.middleware.cors import CORSMiddleware
@@ -128,9 +129,27 @@ def resolve_client_ip(peer_ip: str, headers) -> str:
     return peer_ip
 
 
-def is_client_allowed(peer_ip: str, headers, whitelist: list) -> bool:
-    """白名单决策：直连用对端地址，经本地代理转发则用代理写入的真实地址。"""
+def is_client_allowed(
+    peer_ip: str,
+    headers,
+    whitelist: list,
+    *,
+    allow_origin_host: bool = False,
+) -> bool:
+    """白名单决策：直连用对端地址，经本地代理转发则用代理写入的真实地址。
+
+    allow_origin_host 仅在云端部署模式开启：云端访客经平台反代进来，对端地址是
+    机房 IP，与域名白名单永远不匹配，必须允许按请求的 Origin/Referer 域名放行。
+    桌面本地模式保持严格，不采信客户端可伪造的 Origin 头。
+    """
     peer_ip = (peer_ip or "").strip().lower()
+    if allow_origin_host:
+        origin_header = (headers.get("origin") or headers.get("referer") or "").strip().lower()
+        if origin_header:
+            parsed = urlparse(origin_header)
+            origin_host = (parsed.hostname or "").strip().lower()
+            if origin_host and check_whitelist(origin_host, whitelist):
+                return True
     client_ip = resolve_client_ip(peer_ip, headers)
     forwarded = "x-forwarded-for" in headers or "cf-connecting-ip" in headers
     if peer_ip not in _LOOPBACK_PEERS:
@@ -150,8 +169,14 @@ def register_hook(app: FastAPI) -> None:
         whitelist = backend.config.whitelist
         if whitelist:
             peer_ip = (request.client.host if request.client else "") or ""
-            # 注意：Origin 头是客户端可任意伪造的，不能作为放行依据。
-            if not is_client_allowed(peer_ip, request.headers, whitelist):
+            # 本地模式：Origin 头客户端可任意伪造，不作为放行依据。
+            # 云端模式：访客经平台反代进入，对端是机房 IP，只允许按域名白名单放行。
+            if not is_client_allowed(
+                peer_ip,
+                request.headers,
+                whitelist,
+                allow_origin_host=backend.is_cloud_mode(),
+            ):
                 return Response(status_code=403, content="Access denied")
         response = await call_next(request)
         if staticFiles and request.url.path.startswith("/comic/conf") and request.method == "POST" and response.status_code in (200, 204):
