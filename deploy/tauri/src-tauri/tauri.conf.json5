@@ -60,7 +60,7 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDJGQUM4RUIxOUQyQ0EzRUMKUldUc295eWRzWTZzTDB1dTRQSDlTMHlGM2l2M3laSHpuUGJVSC9lcEtKV3hJcWZPeDFHM0I1SDYK",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEJBMkQ1Q0ExRUE2MkQ3RkEKUldUNjEyTHFvVnd0dW9PYVljVURaejF4WmdiTGtpZjZYb2VZaDcwU0xQeGJDYlB2cDg2U09IbFIK",
       // Feed is re-published by CI to the dedicated `updater` release after each
       // version release (see .github/workflows/release.yml). A fixed URL keeps the
       // beta channel and rollbacks controllable, unlike releases/latest/download
