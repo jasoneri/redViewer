@@ -267,7 +267,7 @@ export function useMobileAcquireModel(appState: AppState, deps: MobileAcquireMod
     updateSubscriptionBook,
     updateSubscriptionFollow,
     repairCgsMissingPages,
-    refreshRvAgentJobs,
+    refreshRvAgentJobs: async () => { await refreshRvAgentJobs() },
     runCgsGateLoad,
     saveRvAgentLlmConfig,
     searchCgs,

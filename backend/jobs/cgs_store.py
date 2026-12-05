@@ -109,11 +109,12 @@ class CgsJobStore:
 
     def pending_task_ids(self) -> list[str]:
         with self._get_conn() as conn:
+            placeholders = ','.join('?' for _ in _TERMINAL_STATUSES)
             rows = conn.execute(
-                """
+                f"""
                 SELECT task_id
                 FROM cgs_jobs
-                WHERE status NOT IN (?, ?, ?)
+                WHERE status NOT IN ({placeholders})
                 ORDER BY created_at ASC
                 """,
                 tuple(sorted(_TERMINAL_STATUSES)),

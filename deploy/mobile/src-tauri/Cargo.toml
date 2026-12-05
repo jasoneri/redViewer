@@ -1,6 +1,6 @@
 [package]
 name = "redviewer-mobile"
-version = "1.7.0"
+version = "1.8.0"
 description = "redViewer Android offline reader and CGS capture client"
 authors = ["jasoneri"]
 license = "Apache-2.0"

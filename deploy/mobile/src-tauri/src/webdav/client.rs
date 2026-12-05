@@ -608,7 +608,11 @@ pub async fn fetch_dir(
         let skip = skip.clone();
 
         async move {
-            let name = node.name.clone();
+            // 远端名字不可信：服务端可能返回 `../x`、`/abs`、`a\b`。
+            // 远端 URL 用原名（否则会 404），但本地落盘 / skip 键 / 失败回报一律用清洗后的
+            // 名字，保证幂等键与磁盘一致，且攻击者无法用分隔符逃出 dest。
+            let remote_name = node.name.clone();
+            let name = super::disk::sanitize_segment(&remote_name);
 
             // Idempotence, matching the producer's semantics: same path and same size
             // means the bytes are already here.
@@ -619,7 +623,11 @@ pub async fn fetch_dir(
             }
 
             // Re-encode the path for the request; `node.href` is decoded for display.
-            let page_url = format!("{}/{}", url.trim_end_matches('/'), encode_path_segment(&name));
+            let page_url = format!(
+                "{}/{}",
+                url.trim_end_matches('/'),
+                encode_path_segment(&remote_name)
+            );
             let target = dest.join(&name);
 
             match download_page_with_retry(&client, &page_url, &user, &pass, &target).await {

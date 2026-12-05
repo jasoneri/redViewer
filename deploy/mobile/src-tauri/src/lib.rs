@@ -314,12 +314,33 @@ async fn webdav_get(
         return Err(format!("HTTP {}", status.as_u16()));
     }
 
-    let bytes = response.bytes().await.map_err(|err| format!("读取响应失败: {}", err))?;
+    // 单次 WebDAV 二进制读取上限：WebView 侧主要用来取封面/单页图，256 MiB 已是
+    // 远超合法用例的天花板；流式累计超了就中止，避免一次性 `bytes().await` 把内存吃满。
+    const MAX_WEBDAV_GET_BYTES: u64 = 256 * 1024 * 1024;
+    let mut body: Vec<u8> = Vec::new();
+    let mut downloaded: u64 = 0;
+    {
+        use futures_util::StreamExt;
+        let mut stream = response.bytes_stream();
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(|err| format!("读取响应失败: {}", err))?;
+            downloaded = downloaded
+                .checked_add(chunk.len() as u64)
+                .ok_or_else(|| String::from("响应字节数溢出"))?;
+            if downloaded > MAX_WEBDAV_GET_BYTES {
+                return Err(format!(
+                    "响应超过大小上限（{} MB），已中止",
+                    MAX_WEBDAV_GET_BYTES / (1024 * 1024)
+                ));
+            }
+            body.extend_from_slice(&chunk);
+        }
+    }
 
     #[cfg(target_os = "android")]
-    log::info!("📦 webdav_get 完成: {} bytes", bytes.len());
+    log::info!("📦 webdav_get 完成: {} bytes", downloaded);
 
-    Ok(tauri::ipc::Response::new(bytes.to_vec()))
+    Ok(tauri::ipc::Response::new(body))
 }
 
 /// List one level of a WebDAV tree.
@@ -594,8 +615,28 @@ fn webdav_list_cached_pages(app: tauri::AppHandle, dir: String) -> Result<Vec<St
     })?;
 
     let candidate = std::path::PathBuf::from(&dir);
-    // This path comes from the front end, so it must not become a way to enumerate
-    // arbitrary directories on the device.
+    // 路径含 `..` 直接拒绝：canonicalize 会把 `<app_data>/../../victim` 折叠成 victim，
+    // 之后 starts_with 才否决就来不及了；组件级前缀也挡不住绝对路径跳转。
+    if candidate
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(String::from(webdav::WebDavError::Io {
+            detail: "路径含非法上级跳转".into(),
+        }));
+    }
+    // 先 canonicalize 再比对前缀：starts_with 是组件级判定，软链/符号链接能把
+    // 看起来在 app_data 下的路径指到外部，canonicalize 后才是真身。
+    let app_data = app_data.canonicalize().map_err(|err| {
+        String::from(webdav::WebDavError::Io {
+            detail: format!("应用私有目录不可解析: {err}"),
+        })
+    })?;
+    let candidate = candidate.canonicalize().map_err(|err| {
+        String::from(webdav::WebDavError::Io {
+            detail: format!("目录不存在或不可解析: {err}"),
+        })
+    })?;
     if !candidate.starts_with(&app_data) {
         return Err(String::from(webdav::WebDavError::Io {
             detail: "路径不在应用私有目录内".into(),
@@ -889,6 +930,11 @@ const DOWNLOAD_PROGRESS_STEP_BYTES: u64 = 256 * 1024;
 #[cfg(target_os = "android")]
 const MIN_APK_BYTES: u64 = 1024 * 1024;
 
+/// 应用内升级下载的 APK 上限：256 MiB 远大于 rv-app 当前 release 的几十 MB 量级，
+/// 但能挡住恶意/错误的更新源把设备存储灌爆。流式累计超过即中止。
+#[cfg(target_os = "android")]
+const MAX_APK_BYTES: u64 = 256 * 1024 * 1024;
+
 /// `update-download-progress` / `update-download-finished` 的事件负载。
 ///
 /// `total` 为 0 表示服务端没给 `Content-Length`（chunked）：前端据此改显示「已下 MB」，
@@ -1039,6 +1085,17 @@ async fn download_and_install_update(
             }
             hasher.update(&chunk);
             downloaded += chunk.len() as u64;
+            // 硬上限：恶意/损坏的更新源可以无限吐字节，没有上限就能吃满设备存储。
+            // 用 checked_add 语义判断，超过立即中断并清理半截文件。
+            if downloaded > MAX_APK_BYTES {
+                drop(file);
+                let _ = tokio::fs::remove_file(&part_path).await;
+                log::error!("[update] APK 超过大小上限，中止下载 downloaded={downloaded}");
+                return Err(format!(
+                    "安装包大小超过上限（{} MB），已中止下载",
+                    MAX_APK_BYTES / (1024 * 1024)
+                ));
+            }
             if downloaded - emitted_at >= DOWNLOAD_PROGRESS_STEP_BYTES
                 || (total > 0 && downloaded >= total)
             {

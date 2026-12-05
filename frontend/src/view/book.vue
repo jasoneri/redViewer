@@ -184,18 +184,26 @@ const maxScrollHeight = ref(0)   // 最大滚动高度
       progressRecorder.flush()
     }
     // 关页面/切后台也落一次：不依赖用户点任何按钮
-    const onPageHide = () => flushProgress()
+    let readerUnmounted = false
+    const onPageHide = () => {
+      if (!readerUnmounted) flushProgress()
+    }
+    const onVisibilityChange = () => {
+      if (!readerUnmounted && document.visibilityState === 'hidden') onPageHide()
+    }
     if (typeof window !== 'undefined') {
       window.addEventListener('beforeunload', onPageHide)
       window.addEventListener('pagehide', onPageHide)
-      document.addEventListener('visibilitychange', () => {
-        if (document.visibilityState === 'hidden') onPageHide()
-      })
+      document.addEventListener('visibilitychange', onVisibilityChange)
     }
     onBeforeUnmount(() => {
       flushProgress()
-      if (typeof window !== 'undefined') window.removeEventListener('beforeunload', onPageHide)
-      if (typeof window !== 'undefined') window.removeEventListener('pagehide', onPageHide)
+      readerUnmounted = true
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('beforeunload', onPageHide)
+        window.removeEventListener('pagehide', onPageHide)
+        document.removeEventListener('visibilitychange', onVisibilityChange)
+      }
     })
 
     // ---------- 滚动模式：虚拟列表接线（reader-perf-plan-ui4.md P0-A/P0-B） ----------

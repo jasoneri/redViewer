@@ -143,11 +143,26 @@ object AppLogBridge {
     val source = File(path)
     if (!source.exists()) return "日志文件不存在：$path"
     return try {
+      // 只允许分享日志目录内的真实文件：canonicalFile 解析符号链接/相对跳转后仍须
+      // 落在 logDir 之内。用 File 层级判断而不是字符串前缀，否则 `logDir-evil` 这种
+      // 兄弟目录会被误放行。
+      val logRoot = File(logDir(activity)).canonicalFile
+      val canonical = source.canonicalFile
+      var cursor: File? = canonical
+      var inside = false
+      while (cursor != null) {
+        if (cursor == logRoot) { inside = true; break }
+        cursor = cursor.parentFile
+      }
+      if (!inside) {
+        Log.w(TAG, "share rejected, outside logDir: $path")
+        return "仅允许分享应用日志目录内的文件"
+      }
       val shareDir = File(activity.cacheDir, "log-share").apply { mkdirs() }
       // 只留最近 3 份缓存副本，避免分享目录自己膨胀。
       shareDir.listFiles()?.sortedByDescending { it.lastModified() }?.drop(2)?.forEach { it.delete() }
-      val target = File(shareDir, source.name)
-      source.copyTo(target, overwrite = true)
+      val target = File(shareDir, canonical.name)
+      canonical.copyTo(target, overwrite = true)
 
       val authority = activity.packageName + ".fileprovider"
       val uri: Uri = FileProvider.getUriForFile(activity, authority, target)

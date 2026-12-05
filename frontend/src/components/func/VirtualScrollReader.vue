@@ -204,11 +204,15 @@ const releaseWindow = computed(() => {
 })
 
 const windowItems = computed(() => {
-  const { start, end } = windowRange.value
+  const { start, end } = releaseWindow.value
+  const visible = windowRange.value
   const out = []
   const off = offsets.value
   for (let i = start; i <= end; i++) {
-    out.push({ index: i, url: props.imgUrls[i], src: viewSrcOf({ index: i }), top: off[i], height: heights.value[i] })
+    const src = i >= visible.start && i <= visible.end
+      ? viewSrcOf({ index: i, url: props.imgUrls[i] })
+      : PLACEHOLDER
+    out.push({ index: i, url: props.imgUrls[i], src, top: off[i], height: heights.value[i] })
   }
   return out
 })
@@ -251,7 +255,7 @@ const onImgLoad = (index, e) => {
   const url = props.imgUrls[index]
   settled++
   emit('imagesettled', settled, props.imgUrls.length)
-  if (!img || !img.naturalWidth || !url) return
+  if (!img || !img.naturalWidth || !url || img.currentSrc === PLACEHOLDER || img.src === PLACEHOLDER) return
   const ratio = img.naturalHeight / img.naturalWidth
   ratios.set(url, ratio)
   const w = contentW.value || 800
@@ -358,8 +362,10 @@ onBeforeUnmount(() => {
 watch(() => props.imgUrls, () => {
   settled = 0
   manualSinceRestore = false
-  // 换书/换章：旧 URL 的占位全部作废，新 URL 从空 Map 起步（key 是 URL 本身，不会串）
-  releaseAllViews()
+  // 换书/换章：旧映射与比例不泄漏到新书；新 URL 首屏直接取真图。
+  viewSrcMap.clear()
+  ratios.clear()
+  resetHeights()
   nextTick(() => {
     measure()
     restore()

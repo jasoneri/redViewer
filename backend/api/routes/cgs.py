@@ -297,10 +297,11 @@ class CgsServiceProxy:
         self._clients: dict[tuple[str, str], httpx.AsyncClient] = {}
         self._health_cache: dict[tuple[str, str], tuple[float, bool]] = {}
 
-    def _client_for(self, endpoint: _ServiceEndpoint) -> httpx.AsyncClient:
+    async def _client_for(self, endpoint: _ServiceEndpoint) -> httpx.AsyncClient:
         key = (endpoint.base_url, endpoint.token)
         client = self._clients.get(key)
         if client is None or client.is_closed:
+            old_client = client
             client = httpx.AsyncClient(
                 base_url=endpoint.base_url,
                 timeout=self.timeout,
@@ -308,6 +309,8 @@ class CgsServiceProxy:
                 limits=httpx.Limits(max_connections=20, max_keepalive_connections=10),
             )
             self._clients[key] = client
+            if old_client is not None:
+                await old_client.aclose()
         return client
 
     async def aclose(self) -> None:
@@ -442,7 +445,7 @@ class CgsServiceProxy:
         started = time.perf_counter()
         headers = {'Authorization': f'Bearer {endpoint.token}'} if endpoint.token else {}
         try:
-            response = await self._client_for(endpoint).get(
+            response = await (await self._client_for(endpoint)).get(
                 '/health', headers=headers, timeout=_CGS_HEALTH_TIMEOUT_SECONDS
             )
         except httpx.TimeoutException as exc:
@@ -499,7 +502,7 @@ class CgsServiceProxy:
         try:
             request_kwargs = dict(kwargs)
             request_kwargs.setdefault('timeout', self.timeout)
-            response = await self._client_for(endpoint).request(
+            response = await (await self._client_for(endpoint)).request(
                 method, path, headers=headers, **request_kwargs
             )
         except httpx.ConnectError as exc:
@@ -1837,6 +1840,7 @@ async def cgs_cover(url: str = Query(min_length=1)):
 async def cgs_search(req: CgsSearchRequest, x_secret: Optional[str] = Header(None)):
     try:
         if req.reset_work:
+            _require_secret(x_secret)
             await cgs_service.post('/work/reset')
         submit_job: dict[str, Any] | None = None
         if req.submit_book_keys:

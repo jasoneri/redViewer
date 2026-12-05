@@ -161,6 +161,8 @@ async function recordReaderProgressConflict(local: Progress, server: Progress, o
 
 export function useReaderRuntime(deps: ReaderRuntimeDeps) {
   // R1：方向命令是异步的，用序号丢弃过期回包，避免快速连点三档时旧 notice 覆盖新选择。
+  const readerSpreadRef = useRef(deps.readerSpread)
+  readerSpreadRef.current = deps.readerSpread
   const orientationRequestSeqRef = useRef(0)
   // 非 Android 平台的「跳过方向锁定」只记一次，避免每次挂载/改档刷屏。
   const orientationPlatformSkipLoggedRef = useRef(false)
@@ -177,8 +179,19 @@ export function useReaderRuntime(deps: ReaderRuntimeDeps) {
     }
   }
 
+  function clearScrollProgressTimer() {
+    if (deps.scrollProgressTimerRef.current !== null) window.clearTimeout(deps.scrollProgressTimerRef.current)
+    deps.scrollProgressTimerRef.current = null
+  }
+
   // 卸载（退出阅读器）时清定时器，避免对已卸载组件 setState；切到 ∞ 档时也清掉待收起的定时器。
   useEffect(() => () => clearReaderChromeAutoHideTimer(), [])
+  useEffect(() => () => {
+    clearScrollProgressTimer()
+    stopReaderAutoScroll()
+    clearReaderPageFlip()
+  }, [])
+
   useEffect(() => {
     if (deps.readerSettings.chromeHideAfterPages === CHROME_HIDE_PAGES_INFINITE) clearReaderChromeAutoHideTimer()
   }, [deps.readerSettings.chromeHideAfterPages])
@@ -320,6 +333,11 @@ export function useReaderRuntime(deps: ReaderRuntimeDeps) {
   }
 
   function clearReaderPageFlip() {
+    deps.readerPageFlipKeyRef.current += 1
+    resetReaderPageFlip()
+  }
+
+  function resetReaderPageFlip() {
     deps.readerPageFlipActiveRef.current = false
     deps.setReaderPageFlip(null)
   }
@@ -399,7 +417,7 @@ async function requestReaderPageTurn(toPage: number, options?: { animated?: bool
         await saveReaderProgress({ page_index: toIndex, scroll_top: 0, reading_mode: 'page' })
       }
     } finally {
-      if (!key || deps.readerPageFlipKeyRef.current === key) clearReaderPageFlip()
+      if (key && deps.readerPageFlipKeyRef.current === key) resetReaderPageFlip()
     }
   }
 
@@ -780,8 +798,8 @@ async function jumpReaderPage(next: number) {
     const intervalTime = normalizeReaderIntervalTime(deps.readerSettings.scrollIntervalTime, deps.readerMode)
     if (deps.readerMode === 'page') {
       // PRD R5/R7：自动翻页每次前进 **1 个 pageList 项**（不是 1 张图），到最后一页停止。
-      const lastPageIndex = deps.readerSpread.pageTotal - 1
-      const startPage = deps.readerSpread.currentPage
+      const lastPageIndex = readerSpreadRef.current.pageTotal - 1
+      const startPage = readerSpreadRef.current.currentPage
       if (lastPageIndex <= 0 || startPage >= lastPageIndex) return
       // RVUX0003: auto-page starts from settings but stops from the page indicator.
       deps.setReaderPageJumpOpen(false)
@@ -791,10 +809,11 @@ async function jumpReaderPage(next: number) {
       deps.autoScrollIntervalRef.current = window.setInterval(() => {
         if (turning) return
         // pending 里存的是图索引，先折算成页索引再比较（两者不得混用，PRD R5/R7）
+        const lastPageIndex = readerSpreadRef.current.pageTotal - 1
         const currentImgIndex = deps.pendingReaderProgressRef.current.reading_mode === 'page'
           ? deps.pendingReaderProgressRef.current.page_index
           : deps.pageIndex
-        const currentPageIndex = currentPageFromImage(currentImgIndex, deps.readerSpread.imgToPage)
+        const currentPageIndex = currentPageFromImage(currentImgIndex, readerSpreadRef.current.imgToPage)
         if (currentPageIndex >= lastPageIndex) {
           stopReaderAutoScroll()
           return
@@ -905,6 +924,7 @@ async function jumpReaderPage(next: number) {
     requestReaderPageTurn,
     restoreReaderScrollTop,
     saveReaderProgress,
+    clearScrollProgressTimer,
     scrollReaderToTop,
     setReaderToolbarVisible,
     showReaderChromeControls,
@@ -1018,7 +1038,10 @@ export function useMobileReaderRuntimeModel(appState: AppState, readerSpread: Re
   // PRD R5：旋转导致布局切换（单→双）时必须终止进行中的折页动画，否则会留在半屏错帧。
   // 双页模式下动画本就被 shouldAnimate 关掉，故只需在离开 single 时清理。
   useEffect(() => {
-    if (readerSpread.resolvedLayout !== 'single') readerRuntime.clearReaderPageFlip()
+    if (readerSpread.resolvedLayout === 'single') return
+    readerRuntime.clearScrollProgressTimer()
+    readerRuntime.stopReaderAutoScroll()
+    readerRuntime.clearReaderPageFlip()
   }, [readerSpread.resolvedLayout])
 
   return readerRuntime

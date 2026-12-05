@@ -46,8 +46,8 @@ ARCH_NORMALIZE = {
 # sig filename suffix -> updater OS; payload filename = stem + suffix minus ".sig"
 SUFFIX_MAP = {
     ".app.tar.gz.sig": "darwin",       # rV_1.8.0_aarch64.app.tar.gz(.sig)
-    ".nsis.zip.sig": "windows",        # v1Compatible updater payload
     "-setup.exe.sig": "windows",       # v2 default updater payload
+    ".nsis.zip.sig": "windows",        # v1-compatible updater payload
     ".AppImage.tar.gz.sig": "linux",
 }
 

@@ -437,9 +437,9 @@ export function useWebdavController({ onReceived, show, onOpenOfflineShelf }: We
         ep: item.ep,
         title: item.title,
         meta: item.meta,
-        pageCount: summary.downloaded,
+        pageCount: summary.downloaded + summary.skipped,
         fromCbz: !chapter.isDir,
-        signature: `${paths.rootId}|${summary.downloaded}`,
+        signature: `${paths.rootId}|${summary.downloaded + summary.skipped}`,
       })
 
       setTransfers((current) => ({ ...current, [key]: { phase: 'cached' } }))

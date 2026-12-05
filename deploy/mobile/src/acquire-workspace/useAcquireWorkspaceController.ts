@@ -119,6 +119,7 @@ const CGS_STATUS_TERMINAL = new Set(['completed', 'failed'])
 const CGS_STATUS_WAIT_LIMIT = 6
 const CGS_STATUS_WAIT_PATH = '/root/cgs/status/wait?timeout=25'
 const RV_AGENT_JOBS_POLL_INTERVAL_MS = 2500
+const RV_AGENT_JOBS_POLL_MAX_INTERVAL_MS = 30000
 const RV_AGENT_JOB_SETTLED = new Set(['completed', 'failed', 'cancelled'])
 
 function subscriptionText(value: unknown): string {
@@ -2451,10 +2452,12 @@ export function useAcquireWorkspaceController(deps: AcquireWorkspaceControllerDe
       deps.setRvAgentJobs(normalizeRvAgentJobs(response))
       deps.setRvAgentJobsError('')
       deps.setCgsConnection('online')
+      return true
     } catch (error) {
       if (!options.silentError) {
         deps.setRvAgentJobsError(error instanceof Error ? error.message : 'RV Agent 后台任务读取失败')
       }
+      return false
     } finally {
       deps.setRvAgentJobsLoading(false)
     }
@@ -2592,21 +2595,24 @@ export function useAcquireWorkspaceController(deps: AcquireWorkspaceControllerDe
   }, [deps.backendUrl, deps.view, deps.cgsWorkspaceMode])
 
   useEffect(() => {
+    if (deps.view !== 'acquire') return
     if (deps.cgsWorkspaceMode !== 'mcp' && !deps.rvAgentRunning && !rvAgentHasOpenJobs) return
     let cancelled = false
     let timeoutId: number | undefined
+    let delay = RV_AGENT_JOBS_POLL_INTERVAL_MS
     const tick = async () => {
       if (cancelled) return
-      await refreshRvAgentJobs()
+      const succeeded = await refreshRvAgentJobs()
       if (cancelled) return
-      timeoutId = window.setTimeout(tick, RV_AGENT_JOBS_POLL_INTERVAL_MS)
+      delay = succeeded ? RV_AGENT_JOBS_POLL_INTERVAL_MS : Math.min(delay * 2, RV_AGENT_JOBS_POLL_MAX_INTERVAL_MS)
+      timeoutId = window.setTimeout(tick, delay)
     }
     void tick()
     return () => {
       cancelled = true
       if (timeoutId !== undefined) window.clearTimeout(timeoutId)
     }
-  }, [deps.backendUrl, deps.cgsWorkspaceMode, deps.rvAgentRunning, rvAgentHasOpenJobs])
+  }, [deps.backendUrl, deps.view, deps.cgsWorkspaceMode, deps.rvAgentRunning, rvAgentHasOpenJobs])
 
   useEffect(() => {
     if (

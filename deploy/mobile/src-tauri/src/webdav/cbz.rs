@@ -240,12 +240,17 @@ pub fn extract_cbz(path: &Path, dir: &Path, on_page: &mut impl FnMut(usize, usiz
     let mut archive = open_cbz_archive(path)?;
 
     let total = index.pages.len();
-    // Resolve every index first so the archive borrow is released between reads.
-    let indices: Vec<usize> = index
-        .pages
-        .iter()
-        .filter_map(|page| archive.index_for_name(&page.name))
-        .collect();
+    // 不再 filter_map：archive 里没找到的页必须报错，否则 indices 会比 pages 短，
+    // 后面 `index.pages[position]` 就会错位，读出的页与文件名/序号对不上。
+    let mut indices: Vec<usize> = Vec::with_capacity(total);
+    for page in &index.pages {
+        let idx = archive
+            .index_for_name(&page.name)
+            .ok_or_else(|| WebDavError::BadResponse {
+                detail: format!("CBZ 缺少已索引的页: {}", page.name),
+            })?;
+        indices.push(idx);
+    }
 
     // Reject before writing anything, so a bomb costs no disk space rather than filling
     // the device and then failing.
@@ -263,6 +268,9 @@ pub fn extract_cbz(path: &Path, dir: &Path, on_page: &mut impl FnMut(usize, usiz
 
     // The zip layout is flat, but a hostile archive could still contain a path; keep the
     // on-disk name to the final segment so extraction can never traverse upward.
+    // 累计上限：单页上限挡不住「每页都合法但总量爆掉」的炸弹，且 `+=` 在 u64 上虽罕见
+    // 但理论可溢出，用 checked_add 让溢出变成明确错误而不是回绕后放过。
+    let mut total_written: u64 = 0;
     for (position, archive_index) in indices.iter().enumerate() {
         let mut entry = archive.by_index(*archive_index).map_err(|err| {
             WebDavError::BadResponse {
@@ -288,12 +296,28 @@ pub fn extract_cbz(path: &Path, dir: &Path, on_page: &mut impl FnMut(usize, usiz
             if read == 0 {
                 break;
             }
-            written += read as u64;
+            written = written.checked_add(read as u64).ok_or_else(|| {
+                WebDavError::BadResponse {
+                    detail: format!("{} 解压字节数溢出，已中止", safe_name),
+                }
+            })?;
             if written > MAX_PAGE_BYTES {
                 drop(out);
                 let _ = std::fs::remove_file(&target);
                 return Err(WebDavError::BadResponse {
                     detail: format!("{} 解压后超出上限，已中止", safe_name),
+                });
+            }
+            total_written = total_written.checked_add(read as u64).ok_or_else(|| {
+                WebDavError::BadResponse {
+                    detail: "压缩包累计解压字节数溢出，已中止".into(),
+                }
+            })?;
+            if total_written > MAX_CHAPTER_BYTES {
+                drop(out);
+                let _ = std::fs::remove_file(&target);
+                return Err(WebDavError::BadResponse {
+                    detail: "压缩包累计解压超出上限，已中止".into(),
                 });
             }
             out.write_all(&buffer[..read])

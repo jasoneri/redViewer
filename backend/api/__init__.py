@@ -122,9 +122,9 @@ def resolve_client_ip(peer_ip: str, headers) -> str:
     """
     peer_ip = (peer_ip or "").strip().lower()
     if peer_ip in _LOOPBACK_PEERS:
-        cf_ip = headers.get("cf-connecting-ip", "")
         xff = headers.get("x-forwarded-for", "")
-        return (cf_ip or xff.split(",")[0].strip() or peer_ip).strip().lower()
+        cf_ip = headers.get("cf-connecting-ip", "")
+        return (xff.split(",")[0].strip() or cf_ip or peer_ip).strip().lower()
     return peer_ip
 
 
@@ -132,11 +132,15 @@ def is_client_allowed(peer_ip: str, headers, whitelist: list) -> bool:
     """白名单决策：直连用对端地址，经本地代理转发则用代理写入的真实地址。"""
     peer_ip = (peer_ip or "").strip().lower()
     client_ip = resolve_client_ip(peer_ip, headers)
-    if client_ip != peer_ip:
-        # 经本地代理转发：client_ip 是代理写入的真实地址，按模式匹配，
-        # 不给回环豁免（否则代理会把整条 LAN 都变成"本机"）。
+    forwarded = "x-forwarded-for" in headers or "cf-connecting-ip" in headers
+    if peer_ip not in _LOOPBACK_PEERS:
+        # 非本地反代直连：转发头可伪造，始终按真实对端判断。
+        return check_peer_whitelist(peer_ip, whitelist)
+    if forwarded:
+        # 有转发头就不再因 peer 是回环而自动放行；但真实本机 XFF 仍保持兼容。
+        if client_ip in _LOOPBACK_PEERS:
+            return "x-forwarded-for" in headers
         return check_whitelist(client_ip, whitelist)
-    # 直连：对端地址不可伪造，回环放行。
     return check_peer_whitelist(peer_ip, whitelist)
 
 

@@ -813,12 +813,20 @@ class ToolCallExecution:
         parent_task_id = str(self._request.argument('parent_task_id') or '').strip()
         if not parent_task_id:
             return {'isError': True, 'code': 'invalid_payload', 'message': 'parent_task_id is required'}
+        approve_model_proposal = self._request.argument('approve_model_proposal')
+        if not isinstance(approve_model_proposal, bool):
+            return {
+                'isError': True,
+                'code': 'invalid_payload',
+                'message': 'approve_model_proposal must be a boolean',
+                'parent_task_id': parent_task_id,
+            }
         result = await active_queue.redrive_repair_plan(
             parent_task_id,
             reason=str(self._request.argument('reason') or 'agent_approved_repair_plan_redrive').strip()
             or 'agent_approved_repair_plan_redrive',
             approved_by=str(self._request.argument('approved_by') or 'rv_agent').strip() or 'rv_agent',
-            approve_model_proposal=bool(self._request.argument('approve_model_proposal')),
+            approve_model_proposal=approve_model_proposal,
         )
         if result is None:
             return {

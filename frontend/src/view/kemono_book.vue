@@ -61,7 +61,7 @@
 
         <div v-show="showBtn">
           <bookHandleBtn
-              :retainCallBack="retainCallBack" :removeCallBack="removeCallBack" :delCallBack="delCallBack" :bookName="route.query.book" :bookHandlePath="'/kemono/handle'" :handleApiBodyExtra="{u_s: u_s}" :verticalMode="true"
+              :retainCallBack="retainCallBack" :removeCallBack="removeCallBack" :delCallBack="delCallBack" :bookName="route.query.book" :bookHandlePath="'/kemono/handle'" :handleApiBodyExtra="{u_s: route.query.u_s}" :verticalMode="true"
           />
         </div>
     </el-main>
@@ -96,20 +96,20 @@
     const router = useRouter()
     const settingsStore = useSettingsStore()
     const imgUrls = reactive({arr:[]})
-    const u_s = route.query.u_s
+    const u_s = computed(() => route.query.u_s)
     const showBtn = ref(true)
     const readingMode = computed(() => settingsStore.displaySettings.readingMode || 'scroll')
     const btnGroupPosition = computed(() => settingsStore.displaySettings.btnGroupPosition || 'top')
 
     // 信息架构（menu-ia-audit.md P0-3/P1-1）：返回与面包屑去显式父级，不再依赖 router.back()
-    const backTo = computed(() => ({ path: '/kemono_books_list', query: u_s ? { u_s: u_s } : {} }))
+    const backTo = computed(() => ({ path: '/kemono_books_list', query: u_s.value ? { u_s: u_s.value } : {} }))
     // 设置面板「返回上级」：与顶部返回钮同语义（router.push 显式父级）
     const goBack = () => router.push(backTo.value)
     const breadcrumbItems = computed(() => {
       const items = [
         { label: '书库', to: { path: '/' } },
         { label: 'Kemono', to: { path: '/kemono' } },
-        { label: route.query.u_s || 'Kemono 作品', to: { path: '/kemono_books_list', query: u_s ? { u_s: u_s } : {} } },
+        { label: route.query.u_s || 'Kemono 作品', to: { path: '/kemono_books_list', query: u_s.value ? { u_s: u_s.value } : {} } },
       ]
       if (route.query.book) items.push({ label: route.query.book })
       return items
@@ -164,19 +164,25 @@
       }
       progressRecorder.flush()
     }
-    const onPageHide = () => flushProgress()
+    let readerUnmounted = false
+    const onPageHide = () => {
+      if (!readerUnmounted) flushProgress()
+    }
+    const onVisibilityChange = () => {
+      if (!readerUnmounted && document.visibilityState === 'hidden') onPageHide()
+    }
     if (typeof window !== 'undefined') {
       window.addEventListener('beforeunload', onPageHide)
       window.addEventListener('pagehide', onPageHide)
-      document.addEventListener('visibilitychange', () => {
-        if (document.visibilityState === 'hidden') onPageHide()
-      })
+      document.addEventListener('visibilitychange', onVisibilityChange)
     }
     onBeforeUnmount(() => {
       flushProgress()
+      readerUnmounted = true
       if (typeof window !== 'undefined') {
         window.removeEventListener('beforeunload', onPageHide)
         window.removeEventListener('pagehide', onPageHide)
+        document.removeEventListener('visibilitychange', onVisibilityChange)
       }
     })
 
@@ -217,7 +223,7 @@
     }
 
     const getBook = async(book, callBack) => {
-      const params = {u_s: u_s, book: book};
+      const params = {u_s: u_s.value, book: book};
       await axios.get(backend() + '/kemono/book/', {params})
         .then(res => {
           let result = res.data.map((_) => {
@@ -243,11 +249,17 @@
       // 换书前先落当前进度：导航动作自动记录（与 /book 同语义）
       flushProgress()
       imgUrls.arr = []
-      router.replace({path:'kemono_book',query:{u_s: u_s, book:_book}})
+      router.replace({path:'kemono_book',query:{u_s: u_s.value, book:_book}})
       init(_book)
     }
-    function previousBook(){triggerInit(kemonoData.BookList.arr[bookIndex.value-1].book)}
-    function nextBook(){triggerInit(kemonoData.BookList.arr[bookIndex.value+1].book)}
+    function previousBook(){
+      const idx = bookIndex.value - 1
+      if (idx >= 0 && idx < kemonoData.BookList.arr.length) triggerInit(kemonoData.BookList.arr[idx].book)
+    }
+    function nextBook(){
+      const idx = bookIndex.value + 1
+      if (idx >= 0 && idx < kemonoData.BookList.arr.length) triggerInit(kemonoData.BookList.arr[idx].book)
+    }
 
     function retainCallBack(done, path) {flushProgress(); MsgOpen(done, Finished, path)}
     function removeCallBack(done, path) {flushProgress(); MsgOpen(done, Warning, path)}
