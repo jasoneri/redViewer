@@ -15,6 +15,7 @@ import type {
   RvAgentPanelSelectors,
   RvAgentPanelView,
   RvAgentPreferenceBookKind,
+  RvAgentJobSnapshot,
   RvAgentRepairState,
   RvAgentSuccessTarget,
   CgsRunBadge,
@@ -27,6 +28,104 @@ const TOOL_DETAIL_DEPTH_LIMIT = 5
 const CGS_MCP_BASEURL_HISTORY_KEY = 'redviewer:cgs-mcp-baseurl-history'
 const CGS_MCP_MODEL_HISTORY_KEY = 'redviewer:cgs-mcp-model-history'
 const CGS_MCP_HISTORY_LIMIT = 8
+const RV_AGENT_JOB_TERMINAL = new Set(['completed', 'failed', 'cancelled', 'needs_user'])
+
+function rvAgentJobObject(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null
+}
+
+function rvAgentJobString(value: unknown): string {
+  return typeof value === 'string' ? value : value === null || value === undefined ? '' : String(value)
+}
+
+function rvAgentJobShortId(taskId: string): string {
+  return taskId.length > 8 ? taskId.slice(0, 8) : taskId
+}
+
+function rvAgentJobStatusLabel(status: string): string {
+  if (status === 'queued_waiting_cgs') return '排队'
+  if (status === 'running') return '运行'
+  if (status === 'completed') return '完成'
+  if (status === 'failed') return '失败'
+  if (status === 'cancelled') return '已停'
+  if (status === 'needs_user') return '待处理'
+  return status || '未知'
+}
+
+function rvAgentJobPercent(job: RvAgentJobSnapshot): number | null {
+  const progress = job.progress || {}
+  const candidates = [
+    progress.percent,
+    progress.percentage,
+    progress.progress_percent,
+    progress.completed_percent,
+    rvAgentJobObject(progress.progress)?.percent,
+    rvAgentJobObject(job.final_event)?.percent,
+  ]
+  for (const candidate of candidates) {
+    const value = Number(candidate)
+    if (Number.isFinite(value)) return Math.max(0, Math.min(100, value <= 1 ? value * 100 : value))
+  }
+  if (job.status === 'completed') return 100
+  return null
+}
+
+function rvAgentJobRecoveryHint(job: RvAgentJobSnapshot): Record<string, unknown> | null {
+  return rvAgentJobObject(job.recovery_hint)
+}
+
+function rvAgentJobRepairPlan(job: RvAgentJobSnapshot): Record<string, unknown> | null {
+  const dlq = rvAgentJobObject(job.dlq)
+  const plan = rvAgentJobObject(dlq?.repair_plan)
+  return plan?.success === true ? plan : null
+}
+
+function rvAgentJobHasRedriveChild(job: RvAgentJobSnapshot): boolean {
+  const hint = rvAgentJobRecoveryHint(job)
+  const hintChildIds = hint?.redrive_child_task_ids
+  if (Array.isArray(hintChildIds) && hintChildIds.length > 0) return true
+  const dlq = rvAgentJobObject(job.dlq)
+  const dlqChildIds = dlq?.redrive_child_task_ids
+  return Array.isArray(dlqChildIds) && dlqChildIds.length > 0
+}
+
+function rvAgentJobCanApproveRepairPlan(job: RvAgentJobSnapshot): boolean {
+  const hint = rvAgentJobRecoveryHint(job)
+  return job.status === 'needs_user' && hint?.repair_plan_ready === true && Boolean(rvAgentJobRepairPlan(job)) && !rvAgentJobHasRedriveChild(job)
+}
+
+function rvAgentJobApproveRepairPlanLabel(job: RvAgentJobSnapshot): string {
+  const mappingSource = rvAgentJobString(rvAgentJobRepairPlan(job)?.mapping_source).trim()
+  return mappingSource && mappingSource !== 'deterministic_parent_titles' ? '批准模型修复计划' : '批准修复计划'
+}
+
+function rvAgentJobSummary(job: RvAgentJobSnapshot): string {
+  const hint = rvAgentJobRecoveryHint(job)
+  const hintSummary = rvAgentJobString(hint?.summary).trim()
+  if (hintSummary) return hintSummary
+  const payload = job.payload || {}
+  const error = job.error || {}
+  const progress = job.progress || {}
+  const parts = [
+    rvAgentJobString(payload.source || payload.origin || payload.reason).trim(),
+    rvAgentJobString(progress.stage || progress.message || progress.status).trim(),
+    rvAgentJobString(error.message || error.code || error.reason).trim(),
+  ].filter(Boolean)
+  return parts[0] || '后台队列'
+}
+
+function rvAgentJobEventText(event: Record<string, unknown>): string {
+  return [
+    rvAgentJobString(event.phase || event.type || 'event').trim(),
+    rvAgentJobString(event.status).trim(),
+    rvAgentJobString(event.message || event.reason || event.error || event.code).trim(),
+  ].filter(Boolean).join(' · ')
+}
+
+function rvAgentJobNextStep(job: RvAgentJobSnapshot): string {
+  const hint = rvAgentJobRecoveryHint(job)
+  return rvAgentJobString(hint?.next_step).trim()
+}
 
 function normalizeCgsMcpHistoryValue(value: string): string {
   return value.trim()
@@ -876,6 +975,127 @@ function CgsMcpAttachedBookList({
   )
 }
 
+function RvAgentBackgroundJobs({
+  rvAgentView,
+  rvAgentActions,
+}: {
+  rvAgentView: RvAgentPanelView
+  rvAgentActions: Pick<RvAgentPanelActions, 'approveRepairPlanJob' | 'cancelJob' | 'handoffJob' | 'inspectJob' | 'refreshJobs'>
+}) {
+  const [expandedJobId, setExpandedJobId] = useState('')
+  const visibleJobs = rvAgentView.jobs.slice(0, 4)
+  const hasPanel = visibleJobs.length > 0 || rvAgentView.jobsError || rvAgentView.jobsLoading
+  if (!hasPanel) return null
+
+  return (
+    <section className="rv-agent-job-panel" aria-label="RV Agent 后台任务">
+      <header className="rv-agent-job-panel-head">
+        <span>后台</span>
+        <button
+          type="button"
+          className="icon-only rv-agent-job-refresh"
+          onClick={() => void rvAgentActions.refreshJobs()}
+          disabled={rvAgentView.jobsLoading}
+          aria-label="刷新后台任务"
+        >
+          <RotateCw className={rvAgentView.jobsLoading ? 'spin' : undefined} size={13} />
+        </button>
+      </header>
+      {rvAgentView.jobsError && <div className="rv-agent-job-error">{rvAgentView.jobsError}</div>}
+      {visibleJobs.map((job) => {
+        const status = rvAgentJobString(job.status)
+        const terminal = RV_AGENT_JOB_TERMINAL.has(status)
+        const percent = rvAgentJobPercent(job)
+        const expanded = expandedJobId === job.task_id
+        const detail = rvAgentView.jobDetails[job.task_id]
+        const canHandoff = terminal || status === 'needs_user' || status === 'failed'
+        const canApproveRepairPlan = rvAgentJobCanApproveRepairPlan(job)
+        const repairPlanApprovalLabel = rvAgentJobApproveRepairPlanLabel(job)
+        const approvingRepairPlan = rvAgentView.busy === 'rv-agent-repair-plan-redrive'
+        const nextStep = rvAgentJobNextStep(job)
+        return (
+          <article key={job.task_id} className={`rv-agent-job-card is-${status || 'unknown'}${expanded ? ' is-expanded' : ''}`}>
+            <div className="rv-agent-job-main">
+              <span className="rv-agent-job-id">{rvAgentJobShortId(job.task_id)}</span>
+              <span className="rv-agent-job-status">{rvAgentJobStatusLabel(status)}</span>
+              <span className="rv-agent-job-summary">{rvAgentJobSummary(job)}</span>
+            </div>
+            <div className="rv-agent-job-progress" aria-hidden="true">
+              <span style={{ inlineSize: `${percent ?? (status === 'running' ? 35 : 0)}%` }} />
+            </div>
+            <div className="rv-agent-job-actions">
+              <button
+                type="button"
+                className="icon-only rv-agent-job-detail"
+                onClick={() => {
+                  const nextExpanded = !expanded
+                  setExpandedJobId(nextExpanded ? job.task_id : '')
+                  if (nextExpanded) void rvAgentActions.inspectJob(job.task_id)
+                }}
+                aria-expanded={expanded}
+                aria-label={`${expanded ? '收起' : '展开'}后台任务 ${rvAgentJobShortId(job.task_id)}`}
+              >
+                <ChevronDown className={expanded ? 'is-expanded' : undefined} size={12} />
+              </button>
+              {canHandoff && (
+                <button
+                  type="button"
+                  className="icon-only rv-agent-job-handoff"
+                  onClick={() => void rvAgentActions.handoffJob(job.task_id)}
+                  disabled={rvAgentView.running}
+                  aria-label={`交给 RV Agent 处理后台任务 ${rvAgentJobShortId(job.task_id)}`}
+                >
+                  <Bot size={12} />
+                </button>
+              )}
+              {canApproveRepairPlan && (
+                <button
+                  type="button"
+                  className="icon-only rv-agent-job-approve"
+                  onClick={() => void rvAgentActions.approveRepairPlanJob(job.task_id)}
+                  disabled={approvingRepairPlan}
+                  aria-label={`${repairPlanApprovalLabel} ${rvAgentJobShortId(job.task_id)}`}
+                >
+                  {approvingRepairPlan ? <LoaderCircle className="spin" size={12} /> : <Check size={12} />}
+                </button>
+              )}
+            </div>
+            {!terminal && (
+              <button
+                type="button"
+                className="icon-only rv-agent-job-cancel"
+                onClick={() => void rvAgentActions.cancelJob(job.task_id)}
+                aria-label={`停止后台任务 ${rvAgentJobShortId(job.task_id)}`}
+              >
+                <Square size={12} />
+              </button>
+            )}
+            {expanded && (
+              <div className="rv-agent-job-detail-panel">
+                {nextStep && <div className="rv-agent-job-next-step">{nextStep}</div>}
+                {detail?.loading ? (
+                  <div className="rv-agent-job-detail-muted">读取中</div>
+                ) : detail?.error ? (
+                  <div className="rv-agent-job-detail-error">{detail.error}</div>
+                ) : detail?.events.length ? (
+                  detail.events.slice(-4).map((event, index) => (
+                    <div key={`${job.task_id}-${event.seq || index}`} className="rv-agent-job-event">
+                      <span>{event.seq ? `#${event.seq}` : `#${index + 1}`}</span>
+                      <p>{rvAgentJobEventText(event)}</p>
+                    </div>
+                  ))
+                ) : (
+                  <div className="rv-agent-job-detail-muted">暂无事件</div>
+                )}
+              </div>
+            )}
+          </article>
+        )
+      })}
+    </section>
+  )
+}
+
 function CgsMcpComposer({
   rvAgentView,
   rvAgentActions,
@@ -1125,6 +1345,7 @@ export function RvAgentPanel({
       <div className="rv-agent-chat-panel">
         <div className="rv-agent-chat-top">
           <CgsMcpAttachedBookList rvAgentView={rvAgentView} rvAgentActions={rvAgentActions} />
+          <RvAgentBackgroundJobs rvAgentView={rvAgentView} rvAgentActions={rvAgentActions} />
           {rvAgentView.timeline.length > 0 && (
             <div className="rv-agent-status-zone-slot">
               <RvAgentStatusZone rvAgentView={rvAgentView} />

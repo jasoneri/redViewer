@@ -117,6 +117,14 @@
           >
             提交已选
           </el-button>
+          <el-button
+            :icon="Notebook"
+            :loading="episodesLoading || submitting"
+            :disabled="!canPickEpisodes"
+            @click="openEpisodeDialog"
+          >
+            选择章节提交
+          </el-button>
         </div>
       </div>
 
@@ -270,6 +278,52 @@
         </section>
       </div>
     </template>
+
+    <el-dialog
+      v-model="episodeDialogVisible"
+      :title="`选择章节提交 · ${episodeDialogBook ? bookTitle(episodeDialogBook) : ''}`"
+      width="min(520px, 92vw)"
+    >
+      <div v-loading="episodesLoading">
+        <el-alert
+          v-if="episodeError"
+          :title="episodeError"
+          type="error"
+          :closable="false"
+          show-icon
+          style="margin-bottom: 10px"
+        />
+        <template v-if="episodeRows.length">
+          <div class="cgs-episode-actions">
+            <el-button size="small" @click="setEpisodeSelection('all')">全选</el-button>
+            <el-button size="small" @click="setEpisodeSelection('first')">最新1话</el-button>
+            <el-button size="small" @click="clearEpisodeSelection">清空</el-button>
+          </div>
+          <el-checkbox-group v-model="episodeSelectedKeys" class="cgs-episode-list">
+            <el-checkbox
+              v-for="ep in episodeRows"
+              :key="ep.episode_key"
+              :value="ep.episode_key"
+              class="cgs-episode-item"
+            >
+              {{ ep.name }}
+            </el-checkbox>
+          </el-checkbox-group>
+        </template>
+        <el-empty v-else-if="!episodesLoading" description="没有章节信息" :image-size="60" />
+      </div>
+      <template #footer>
+        <el-button @click="episodeDialogVisible = false">取消</el-button>
+        <el-button
+          type="primary"
+          :loading="submitting"
+          :disabled="!episodeSelectedKeys.length"
+          @click="submitEpisodeSelection"
+        >
+          提交 {{ episodeSelectedKeys.length }} 章
+        </el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -284,6 +338,7 @@ import {
   CircleCloseFilled,
   Download,
   Loading,
+  Notebook,
   Refresh,
   Search
 } from '@element-plus/icons-vue'
@@ -325,6 +380,92 @@ const searchForm = reactive({
   site: null,
   keyword: ''
 })
+
+// ---------- P0-1 章节选择提交（cgs-linkage.md） ----------
+const episodeDialogVisible = ref(false)
+const episodeDialogBook = ref(null)
+const episodeRows = ref([])
+const episodeSelectedKeys = ref([])
+const episodesLoading = ref(false)
+const episodeError = ref('')
+
+const canPickEpisodes = computed(() => selectedKeys.value.length === 1 && !!sessionId.value && !submitting.value)
+
+const openEpisodeDialog = async () => {
+  const book = selectedRows.value[0]
+  if (!book || !bookKey(book)) {
+    ElMessage.warning('请先勾选一条 BookInfo（一次只对一个选章节）')
+    return
+  }
+  episodeDialogBook.value = book
+  episodeRows.value = []
+  episodeSelectedKeys.value = []
+  episodeError.value = ''
+  episodeDialogVisible.value = true
+  episodesLoading.value = true
+  try {
+    const res = await axios.post(backend() + '/root/cgs/book-episodes', {
+      session_id: sessionId.value,
+      book_key: bookKey(book)
+    })
+    episodeRows.value = (res.data?.episodes || []).map(ep => ({
+      episode_key: String(ep.episode_key),
+      name: `${ep.name}（idx ${ep.idx}）`
+    }))
+    if (!episodeRows.value.length) episodeError.value = '该 BookInfo 没有返回章节'
+  } catch (e) {
+    episodeError.value = errorText(e, '读取章节失败（CGS 服务未就绪或会话已失效）')
+  } finally {
+    episodesLoading.value = false
+  }
+}
+
+const setEpisodeSelection = (mode) => {
+  const keys = episodeRows.value.map(ep => ep.episode_key)
+  if (mode === 'all') episodeSelectedKeys.value = keys
+  else if (mode === 'first') episodeSelectedKeys.value = keys.slice(0, 1)
+}
+
+const clearEpisodeSelection = () => {
+  episodeSelectedKeys.value = []
+}
+
+const submitEpisodeSelection = async () => {
+  const book = episodeDialogBook.value
+  if (!book || !episodeSelectedKeys.value.length) return
+  const requestConfig = secretHeaders()
+  if (requestConfig === null) return
+  submitting.value = true
+  panelError.value = ''
+  try {
+    const res = await axios.post(
+      backend() + '/root/cgs/submit-books',
+      {
+        session_id: sessionId.value,
+        book_keys: [],
+        episode_selections: [{ book_key: bookKey(book), episode_keys: episodeSelectedKeys.value }]
+      },
+      requestConfig
+    )
+    if (res.data?.job) {
+      statusData.value = {
+        ...statusData.value,
+        status: res.data.job.status || 'running',
+        job: res.data.job
+      }
+    }
+    ElMessage.success(`已提交《${bookTitle(book)}》${episodeSelectedKeys.value.length} 章`)
+    episodeDialogVisible.value = false
+    clearSelection()
+    await refreshAll()
+    startPolling()
+  } catch (e) {
+    panelError.value = errorText(e, '提交章节失败')
+    ElMessage.error(panelError.value)
+  } finally {
+    submitting.value = false
+  }
+}
 
 const statusLabels = {
   unconfigured: { label: '未配置', type: 'warning' },
@@ -932,9 +1073,26 @@ const errorText = (error, fallback) => {
 }
 </script>
 
-<style scoped>
+<style scoped lang="scss">
+@use '@/styles/breakpoints' as bp;
+
 .cgs-tab {
   min-width: 0;
+}
+
+.cgs-episode-actions {
+  margin-bottom: 8px;
+}
+
+.cgs-episode-list {
+  display: flex;
+  flex-direction: column;
+  max-height: 320px;
+  overflow-y: auto;
+}
+
+.cgs-episode-item {
+  margin-right: 0;
 }
 
 .cgs-toolbar,
@@ -1138,7 +1296,7 @@ const errorText = (error, fallback) => {
   word-break: break-word;
 }
 
-@media (max-width: 900px) {
+@include bp.below(md) {
   .cgs-search-form {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   }
@@ -1148,7 +1306,7 @@ const errorText = (error, fallback) => {
   }
 }
 
-@media (max-width: 720px) {
+@include bp.below('720') {
   .cgs-toolbar,
   .cgs-results-head,
   .cgs-job-line {

@@ -1,8 +1,9 @@
-import { LoaderCircle, Save, Tags, Trash2 } from 'lucide-react'
+import { Hourglass, LoaderCircle, Save, Tags, Trash2 } from 'lucide-react'
 import { Tag } from 'antd'
 import { CustomIcon } from '../icons/CustomIcon'
 import { Cover } from '../shared/Cover'
 import type { ShelfBook } from '../mobileStore'
+import { useCacheTaskPhase, useSeriesCacheTaskPhase } from '../offline-cache/useCacheTask'
 import type { ShelfWorkspaceActions, ShelfWorkspaceSelectors, ShelfWorkspaceView } from './LibraryWorkspace'
 
 export function BookTile({
@@ -35,6 +36,14 @@ export function BookTile({
   const cardOpen = () => shelfActions.openShelfBook(book, shelfView.activeShelfSource)
   const isChecked = multiCheck && shelfView.multiCheckedIds.includes(book.id)
   const dogEarOpen = showCoverOps && !multiCheck && shelfView.openOpsId === book.id
+  // Queue state for this tile. `running` spins, `queued` shows an hourglass: a batch of 40
+  // chapters must not render 40 spinners, which reads as "everything is downloading at once".
+  // A series tile carries the series id while the queue stores chapter ids, so it aggregates
+  // over its episodes; a single tile is its own chapter. Both hooks are called unconditionally
+  // (hooks cannot sit behind `isSingle`) and each is cheap when its id set is empty.
+  const ownPhase = useCacheTaskPhase(isSingle ? book.id : '')
+  const seriesPhase = useSeriesCacheTaskPhase(isSingle ? [] : book.episodes.map((episode) => episode.id))
+  const cachePhase = ownPhase ?? seriesPhase
 
   return (
     <article className={`book-tile ${cachedCount ? 'is-cached' : ''} ${bookProgress ? 'has-progress' : ''} ${book.kind}-card ${isChecked ? 'is-checked' : ''}`}>
@@ -77,12 +86,14 @@ export function BookTile({
                   if (book.kind === 'series') void shelfActions.cacheSeries(book)
                   else void shelfActions.cacheItem(book)
                 }}
-                disabled={shelfView.connection !== 'online' || !!shelfView.busy}
+                disabled={shelfView.connection !== 'online' || Boolean(cachePhase)}
                 aria-label={`${cachedCount ? '更新缓存' : '缓存至离线看'} ${book.book}`}
               >
-                {shelfView.busy === `cache:${book.id}` || shelfView.busy === `series:${book.id}`
+                {cachePhase === 'running'
                   ? <LoaderCircle className="spin" size={15} />
-                  : <CustomIcon name="cacheAdd" size={15} className="cache-add-icon" />}
+                  : cachePhase === 'queued'
+                    ? <Hourglass size={15} />
+                    : <CustomIcon name="cacheAdd" size={15} className="cache-add-icon" />}
               </button>
             )}
             {!multiCheck && (
@@ -130,7 +141,7 @@ export function BookTile({
       </div>
       <div className="tile-copy">
         <button className="link-title" onClick={cardOpen}>
-          {book.book}
+          <span>{book.book}</span>
         </button>
         {shelfView.activeSourceIsOffline || shelfView.isDoujinMode ? (
           <div className="doujin-tag-slot">

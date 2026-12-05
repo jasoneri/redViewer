@@ -6,7 +6,6 @@ let _backendUrl = localStorage.getItem('backendUrl') || import.meta.env.LAN_IP
 let _listBg = localStorage.getItem('list_bg') || null
 
 // 桌面模式：根据当前访问的 hostname 动态构建后端 URL
-// 例如：访问 http://192.168.31.15:8080 时，后端为 http://192.168.31.15:12345
 function detectDesktopBackendUrl() {
   try {
     const { hostname, port } = window.location
@@ -66,6 +65,44 @@ export const kemonoData = {
   BookList: reactive({arr: []})
 }
 
+// displaySettings 默认值。读取 localStorage 后必须做字段级 merge（只补缺不覆盖），
+// 否则老用户存档缺新键（如 pageLayout/readingDirection）会得到 undefined
+const DISPLAY_SETTINGS_DEFAULTS = {
+  showSlider: false,
+  showNavBtn: true,
+  showCenterNextPrev: true,
+  readingMode: 'scroll',  // 'scroll' | 'page'
+  pageLayout: 'auto',     // 'auto' | 'single' | 'double'（page 布局下生效）
+  readingDirection: 'ltr', // 'ltr' | 'rtl'（日漫右开本）
+  btnGroupPosition: 'top', // 'top' | 'bottom'
+  // 中缝间距档位：-1 重叠 / 0 贴合 / 1、2 分离（每档 READER_GUTTER_STEP_PX 像素）。
+  // 语义移植自 rv-app R15（deploy/mobile readerCore.ts）：默认 0 = 贴合 = 现有双页渲染基线
+  gutterSpacing: 0
+}
+
+/** 中缝间距每档像素。对齐 rv-app READER_GUTTER_STEP_PX（印刷装订缝折算值，常量可调）。 */
+export const READER_GUTTER_STEP_PX = 12
+
+/**
+ * 中缝间距档位归一化：只接受 -1 / 0 / 1 / 2，其余（越界、小数、字符串、缺失）
+ * 一律回落 0（贴合），避免 localStorage 脏数据把中缝推到不可控位置。
+ */
+export function normalizeGutterSpacing(value) {
+  return value === -1 || value === 1 || value === 2 ? value : 0
+}
+
+function loadDisplaySettings() {
+  const defaults = { ...DISPLAY_SETTINGS_DEFAULTS }
+  try {
+    // `|| {}` 兜住存档被写成字面量 null 的情况（否则下面取字段会抛，整份存档被丢）
+    const saved = JSON.parse(localStorage.getItem('displaySettings') || '{}') || {}
+    // 字段级 merge 只补缺不覆盖；中缝间距额外归一化一次，兜住手改存档的脏值
+    return { ...defaults, ...saved, gutterSpacing: normalizeGutterSpacing(saved.gutterSpacing) }
+  } catch (_) {
+    return defaults
+  }
+}
+
 export const useSettingsStore = defineStore('settings', {
   state: () => ({
     viewSettings: JSON.parse(localStorage.getItem('viewSettings') || JSON.stringify({
@@ -75,13 +112,7 @@ export const useSettingsStore = defineStore('settings', {
       isEro: false
     })),
     isSeriesOnly: false,
-    displaySettings: JSON.parse(localStorage.getItem('displaySettings') || JSON.stringify({
-      showSlider: false,
-      showNavBtn: true,
-      showCenterNextPrev: true,
-      readingMode: 'scroll',  // 'scroll' | 'page'
-      btnGroupPosition: 'top'  // 'top' | 'bottom'
-    })),
+    displaySettings: loadDisplaySettings(),
     pageRecords: JSON.parse(localStorage.getItem('pageRecords') || '{}'),
     scrollConf: JSON.parse(localStorage.getItem('scrollConf') || JSON.stringify({
       intervalTime: 15,
@@ -90,6 +121,10 @@ export const useSettingsStore = defineStore('settings', {
     sortValue: localStorage.getItem('sortValue') || '',
     customSorts: JSON.parse(localStorage.getItem('customSorts') || '[]'),
     scrollTopRecords: JSON.parse(localStorage.getItem('scrollTopRecords') || '{}'),
+    // 每本书「最近读的章节」显式指针（键：lib␟book，值：ep）。
+    // 为什么不用 pageRecords 里的 at 猜：老数据大多没有 at，只要有一条被盖了 at
+    // 就会被永远当成「最近」——而且「点恢复阅读→进入该章→at 被刷新」会形成自锁死循环。
+    lastReadEpRecords: JSON.parse(localStorage.getItem('lastReadEpRecords') || '{}'),
     locks: { config_path: false, book_handle: false, switch_doujin: false, force_rescan: false },
     isPathConfigured: true
   }),
@@ -118,12 +153,27 @@ export const useSettingsStore = defineStore('settings', {
       this.displaySettings.readingMode = mode
       localStorage.setItem('displaySettings', JSON.stringify(this.displaySettings))
     },
+    setPageLayout(layout) {
+      this.displaySettings.pageLayout = layout
+      localStorage.setItem('displaySettings', JSON.stringify(this.displaySettings))
+    },
+    setReadingDirection(direction) {
+      this.displaySettings.readingDirection = direction
+      localStorage.setItem('displaySettings', JSON.stringify(this.displaySettings))
+    },
+    // 中缝间距档位（-1/0/1/2）：滑杆改即生效、即落 localStorage，与上面几项同口径
+    setGutterSpacing(steps) {
+      this.displaySettings.gutterSpacing = normalizeGutterSpacing(steps)
+      localStorage.setItem('displaySettings', JSON.stringify(this.displaySettings))
+    },
     setBtnGroupPosition(position) {
       this.displaySettings.btnGroupPosition = position
       localStorage.setItem('displaySettings', JSON.stringify(this.displaySettings))
     },
-    savePageRecord(bookName, page) {
-      this.pageRecords[bookName] = page
+    // page 记录统一存 { v:2, page, pageTotal }；v1 旧数据是纯数字（图索引），
+    // 读取侧负责映射，这里只做存储
+    savePageRecord(bookName, page, pageTotal) {
+      this.pageRecords[bookName] = { v: 2, page, pageTotal }
       localStorage.setItem('pageRecords', JSON.stringify(this.pageRecords))
     },
     getPageRecord(bookName) {

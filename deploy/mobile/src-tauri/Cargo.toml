@@ -1,6 +1,6 @@
 [package]
 name = "redviewer-mobile"
-version = "1.7.0"
+version = "1.8.0"
 description = "redViewer Android offline reader and CGS capture client"
 authors = ["jasoneri"]
 license = "Apache-2.0"
@@ -19,11 +19,65 @@ path = "src/main.rs"
 tauri-build = { version = "=2.5.3", features = ["config-json5"] }
 
 [dependencies]
-tauri = { version = "=2.9.5", features = ["config-json5"] }
+# `protocol-asset` backs the `assetProtocol` scope in tauri.conf.json, which is how
+# downloaded page files are handed to the WebView as URLs instead of through IPC.
+tauri = { version = "=2.9.5", features = ["config-json5", "protocol-asset"] }
 # Avoid OpenSSL when cross-compiling Android from Windows. The default reqwest
 # TLS stack pulls in openssl-sys, which requires a target OpenSSL sysroot.
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }
+# `stream` provides `Response::bytes_stream`, used to stream page bodies to disk instead
+# of buffering a whole page in memory. `blocking` is required by `save_image_to_gallery`.
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls", "stream"] }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+quick-xml = "0.38"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+# `time` is needed for the retry backoff. It currently resolves anyway through feature
+# unification with other crates in the graph, but relying on that would break the moment
+# a dependency drops it, so it is declared here.
+tokio = { version = "1", default-features = false, features = ["fs", "io-util", "time"] }
+# `v1` selects the platform store for each desktop OS. It has no Android backend:
+# on Android, `secret.rs` installs the Android Keystore store through `keyring-core`
+# directly (see the target-specific dependencies below). Credentials never touch localStorage.
+keyring = { version = "4", default-features = false, features = ["v1"] }
+# Used on every target: the Android logger is initialised behind a cfg, but log macros
+# are also reached from the desktop fallback branches.
+# 显式打开 `std`：依赖图里有人用 default-features = false 引了 log，特性合并不保证
+# `set_boxed_logger` 存在（缺 std 时它被 cfg 掉，编译期直接报 E0425）。
+log = { version = "0.4", features = ["std"] }
+# 载荷日志时间戳：`applog` 每行都要本地时间。`local-offset` 读 libc 本地时区，Android 上失败时
+# 回落 UTC（不会让日志失去时间轴）。版本已在 Cargo.lock 里（0.3.47），不引入新解析。
+time = { version = "0.3", default-features = false, features = ["formatting", "macros", "local-offset"] }
+# CBZ reading. `default` drags in zstd/lzma/ppmd/bzip2/aes (C code, risky for the
+# Android cross-build), and bare `deflate` expands to ["deflate-zopfli",
+# "deflate-flate2-zlib-rs"], where zopfli is write-only. `deflate-flate2` is the
+# decode-side gate in zip's src/compression.rs for `CompressionMethod::Deflated`.
+zip = { version = "9.0.5", default-features = false, features = ["deflate-flate2"] }
+# 应用内「检查更新」需要在系统浏览器里打开 APK 下载地址。Android WebView 会拦掉
+# `window.open`（Tauri 2 默认不实现新窗口），必须走 intent，故引入官方 opener 插件。
+tauri-plugin-opener = "2"
+# zip pulls flate2 with default-features = false, which leaves it with no backend
+# compiled in at all (its own `default` is ["rust_backend"]). Selecting the backend is
+# therefore our job. `rust_backend` is miniz_oxide: pure Rust, so the aarch64-linux-android
+# cross-build needs no C toolchain for decompression.
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 android_logger = "0.14"
-log = "0.4"
+# `keyring` 4's `v1` feature has no Android backend. On the first credential command,
+# `secret.rs` installs the Android Keystore store as the `keyring-core` default; tao's
+# Android glue has already initialised `ndk-context` by then, so no JNI setup is added.
+keyring-core = "1.0.1"
+android-native-keyring-store = "1.0.0"
+# `set_reader_orientation` reaches the `OrientationController` Kotlin object, so it needs the
+# JNI bindings and the Android context tao's glue registers. Both already arrive transitively
+# (Cargo.lock has jni 0.21.1 / ndk-context 0.1.1), but an explicit declaration is what makes
+# them nameable, and the version strings are the ones the lock file resolved.
+jni = "0.21"
+ndk-context = "0.1"
+
+[dev-dependencies]
+# The lib links against tauri, so its test harness needs the same feature set.
+tauri = { version = "=2.9.5", features = ["config-json5", "protocol-asset", "test"] }
+# Integration tests drive the async WebDAV layer directly.
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

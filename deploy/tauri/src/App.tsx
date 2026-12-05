@@ -4,9 +4,11 @@ import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { Loader2, ChevronsLeft, AlertTriangle, SlidersHorizontal } from 'lucide-react';
 import { cn } from './lib/utils';
+import { runDesktopUpdateFlow } from './lib/updateFlow';
 import SettingsView from './settings';
 import { useDynamicFonts } from './hooks/useDynamicFonts';
 import type {
+  AppUpdatePhase,
   DesktopAdminState,
   DesktopLocksState,
   DesktopLocksUpdate,
@@ -14,12 +16,18 @@ import type {
   LogLevel,
   SecretSavePhase,
 } from './settings';
+import { getVersion } from '@tauri-apps/api/app';
 import packageJson from '../package.json';
 
 declare global {
   interface Window {
     __TRANSLATIONS__?: Record<string, string>;
+    __TAURI_INTERNALS__?: unknown;
   }
+}
+
+function isTauriRuntime(): boolean {
+  return typeof window !== 'undefined' && window.__TAURI_INTERNALS__ != null;
 }
 
 type BackendStatus = 'STARTING' | 'RUNNING' | 'ERROR';
@@ -99,7 +107,7 @@ function App() {
   const [error, setError] = useState<string | null>(null);
   const [lanUrl, setLanUrl] = useState<string | null>(null);
   const [lanDiagnostics, setLanDiagnostics] = useState<LanDiagnosticsPayload | null>(null);
-  const [status, setStatus] = useState<BackendStatus>('STARTING');
+  const [status, setStatus] = useState<BackendStatus>(() => (isTauriRuntime() ? 'STARTING' : 'RUNNING'));
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [view, setView] = useState<DesktopView>('main');
   const [settingsState, setSettingsState] = useState<DesktopAdminState | null>(null);
@@ -108,6 +116,27 @@ function App() {
   const [logsCleanupBusy, setLogsCleanupBusy] = useState(false);
   const [settingsError, setSettingsError] = useState<string | null>(null);
   const [secretSavePhase, setSecretSavePhase] = useState<SecretSavePhase>('idle');
+  const [updatePhase, setUpdatePhase] = useState<AppUpdatePhase>('idle');
+  const [updateVersion, setUpdateVersion] = useState<string | null>(null);
+  const [updateProgress, setUpdateProgress] = useState<number | null>(null);
+  const updateInFlightRef = useRef(false);
+  // 左下角版本号必须反映「当前运行的二进制」，而不是前端构建时烘焙的 package.json：
+  // 应用内更新安装的是新二进制，若读构建常量，装完仍显示旧版本（本次真机复现）。
+  const [runtimeVersion, setRuntimeVersion] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    getVersion()
+      .then((version) => {
+        if (!cancelled) setRuntimeVersion(version);
+      })
+      .catch(() => {
+        // 浏览器预览等非 Tauri 环境：保留 package.json 兜底值。
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   // Load fonts from AppData.
   const { allLoaded: fontsLoaded } = useDynamicFonts(DESKTOP_FONT_FILES);
@@ -179,10 +208,45 @@ function App() {
     setView('main');
     setSettingsError(null);
     setSecretSavePhase('idle');
+    if (updatePhase === 'upToDate' || updatePhase === 'error') {
+      setUpdatePhase('idle');
+      setUpdateVersion(null);
+      setUpdateProgress(null);
+    }
+  }, [updatePhase]);
+
+  const handleCheckUpdate = useCallback(async () => {
+    // Guard first: an in-flight run must not be reset (would blank the
+    // version/progress shown while downloading). The flow re-guards and owns
+    // the ref lifecycle.
+    if (updateInFlightRef.current) return;
+
+    setSettingsError(null);
+    setUpdateVersion(null);
+    setUpdateProgress(null);
+    setUpdatePhase('checking');
+
+    await runDesktopUpdateFlow(
+      {
+        isTauriRuntime,
+        // Dynamic imports keep browser-only `desktop:dev` (localhost:5140) from
+        // crashing on module load when Tauri plugins are unavailable.
+        loadUpdater: () => import('@tauri-apps/plugin-updater'),
+        loadProcess: () => import('@tauri-apps/plugin-process'),
+        onPhase: (phase) => setUpdatePhase(phase),
+        onVersion: (version) => setUpdateVersion(version),
+        onProgress: (progress) => setUpdateProgress(progress),
+        onError: (message) => setSettingsError(message),
+      },
+      updateInFlightRef,
+    );
   }, []);
 
   // Listen for backend-ready event
   useEffect(() => {
+    // Browser-only vite preview has no Tauri IPC; status is initialized to RUNNING above.
+    if (!isTauriRuntime()) return;
+
     // On mount, check if backend is already ready (handles page refresh)
     invoke<{ status: BackendStatus; error?: string }>('get_backend_status')
       .then((res) => {
@@ -435,6 +499,9 @@ function App() {
             busy={settingsBusy}
             logsCleanupBusy={logsCleanupBusy}
             secretSavePhase={secretSavePhase}
+            updatePhase={updatePhase}
+            updateVersion={updateVersion}
+            updateProgress={updateProgress}
             onBack={returnToMainView}
             onSecretEdit={handleSecretEdit}
             onSaveSecret={handleSaveSecret}
@@ -442,6 +509,7 @@ function App() {
             onCleanupLogs={handleCleanupLogs}
             onToggleLock={handleToggleLock}
             onToggleReadOnly={handleToggleReadOnly}
+            onCheckUpdate={handleCheckUpdate}
           />
         ) : (
           <>
@@ -513,7 +581,7 @@ function App() {
             </svg>
           </button>
           <div className="fixed bottom-2 left-2 text-xs text-white/40 select-none pointer-events-none">
-            v{packageJson.version}
+            v{runtimeVersion ?? packageJson.version}
           </div>
         </>
       )}

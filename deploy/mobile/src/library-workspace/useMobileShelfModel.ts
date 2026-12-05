@@ -18,6 +18,7 @@ import {
   cacheLabel,
   coverUrl,
   detailBookSummary,
+  filterShelfBooks,
   detailChapterTotal,
   detailKindOverlayTags,
   detailMetaTiles,
@@ -87,7 +88,6 @@ export function useMobileShelfModel(appState: AppState, deps: MobileShelfModelDe
     backendUrl,
     busy,
     cached,
-    cacheProgress,
     connection,
     cgsSessionId,
     deleteHardMode,
@@ -122,11 +122,13 @@ export function useMobileShelfModel(appState: AppState, deps: MobileShelfModelDe
     setActiveItem,
     setActiveToolPanel,
     setBusy,
-    setCacheProgress,
     setCgsAttachedBookList,
+    setCgsBooks,
     setCgsPendingAttachBookId,
     setCgsSearchBookInfo,
     setCgsSessionId,
+    setSubscribeBookInfo,
+    setSubscribeSheetOpen,
     setDeleteHardMode,
     setDoujinTagPanel,
     setDrawerOpen,
@@ -200,12 +202,20 @@ export function useMobileShelfModel(appState: AppState, deps: MobileShelfModelDe
   } = shelfDerived
 
   const supportsMultiCheck = !activeSourceIsOffline
+  const activeShelfBooks = activeSourceIsOffline ? offlineShelf : shelf
+  // Toast count must use the same predicate as the rendered list; query here is the *draft*
+  // being applied, not the applied `query` state, so the number is correct on the first click.
+  const countFilterMatches = (draftQuery: string, withSeriesOnly: boolean) => (
+    filterShelfBooks(activeShelfBooks, draftQuery, withSeriesOnly).length
+  )
 
   const libraryWorkspaceController = useLibraryWorkspaceController({
     activeSourceIsOffline,
+    activeShelfTotal: activeShelfBooks.length,
     supportsMultiCheck,
     backendUrl,
     busy,
+    countFilterMatches,
     deleteHardMode,
     doujinTagPanel,
     episodePageCount,
@@ -218,6 +228,7 @@ export function useMobileShelfModel(appState: AppState, deps: MobileShelfModelDe
     selectedBook,
     selectedShelfSource,
     seriesBooks,
+    seriesOnly,
     sort,
     statusInfo,
     view,
@@ -228,9 +239,12 @@ export function useMobileShelfModel(appState: AppState, deps: MobileShelfModelDe
     setActiveToolPanel,
     setBusy,
     setCgsAttachedBookList,
+    setCgsBooks,
     setCgsPendingAttachBookId,
     setCgsSearchBookInfo,
     setCgsSessionId,
+    setSubscribeBookInfo,
+    setSubscribeSheetOpen,
     setDeleteHardMode,
     setDoujinTagPanel,
     setDrawerOpen,
@@ -282,7 +296,6 @@ export function useMobileShelfModel(appState: AppState, deps: MobileShelfModelDe
     stopReaderAutoScroll: deps.stopReaderAutoScroll,
     setActiveItem,
     setBusy,
-    setCacheProgress,
     setEpisodePage,
     setPageIndex,
     setMultiCheckMode,
@@ -326,6 +339,7 @@ export function useMobileShelfModel(appState: AppState, deps: MobileShelfModelDe
       edgeVisiblePercent: appState.skinAssets.edgeVisiblePercent,
       edgeEffectSrc: appState.skinAssets.edgeEffectSrc,
       edgeEffectDuration: appState.skinAssets.edgeEffectDuration,
+      filterActive: Boolean(query.trim() || seriesOnly),
       filterBoardKeywords,
       filterDraft,
       filteredTotal: filteredShelf.length,
@@ -375,6 +389,7 @@ export function useMobileShelfModel(appState: AppState, deps: MobileShelfModelDe
       openEdgeMenu: libraryWorkspaceController.openEdgeMenu,
       closeEdgeMenu: libraryWorkspaceController.closeEdgeMenu,
       openShelfBook: libraryReaderActions.openShelfBook,
+      pullRefresh: libraryWorkspaceController.pullRefresh,
       removeCachedBook: libraryReaderActions.removeCachedBook,
       runEdgeAction: libraryWorkspaceController.runEdgeAction,
       selectDoujinTag: libraryWorkspaceController.selectDoujinTag,
@@ -402,7 +417,7 @@ export function useMobileShelfModel(appState: AppState, deps: MobileShelfModelDe
   const detailWorkspaceProps: DetailWorkspaceProps | null = selectedBook ? {
     detailView: {
       busy,
-      cacheProgressValue: cacheProgress[selectedBook.id] || cacheLabel(cachedById.get(selectedBook.id)),
+      cacheProgressValue: cacheLabel(cachedById.get(selectedBook.id)),
       cachedBookAvailable: cachedById.has(selectedBook.id),
       connection,
       deleteHardMode,
@@ -422,6 +437,10 @@ export function useMobileShelfModel(appState: AppState, deps: MobileShelfModelDe
       selectedSeriesValue,
       selectedShelfSource,
       seriesBooks,
+      // 需求⑤：info-block 右下「继续阅读」磁吸按钮的数据源。T2 纪律：不碰
+      // libraryCore.ts（共享数据层），直接复用 :401 已算好的 selectedBookProgressEntry
+      //（episodes 按 updated_at 降序取第一个），零新表、零新机制，语义等价。
+      continueReadingItem: selectedBookProgressEntry?.item ?? null,
       summary: detailBookSummary(selectedBook, selectedBookProgressEntry),
     },
     detailSelectors: {
@@ -441,6 +460,7 @@ export function useMobileShelfModel(appState: AppState, deps: MobileShelfModelDe
       closeOps: () => setOpenOpsId(''),
       handleDetailBookAction: libraryReaderActions.handleDetailBookAction,
       openCgsSearchFromBook: libraryWorkspaceController.openCgsSearchFromBook,
+      openSubscribeSheetFromBook: libraryWorkspaceController.openSubscribeSheetFromBook,
       openNextDetailSeries: libraryWorkspaceController.openNextDetailSeries,
       openPreviousDetailSeries: libraryWorkspaceController.openPreviousDetailSeries,
       openSourceItem: libraryReaderActions.openSourceItem,

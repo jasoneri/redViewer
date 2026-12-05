@@ -1,0 +1,8 @@
+@use 'sass:map';
+$breakpoints:('sm':768px,'md':900px,'lg':1200px,'720':720px,);
+@mixin above($name){
+  @media screen and (min-width:map.get($breakpoints,$name)){@content;}
+}
+@mixin below($name){
+  @media screen and (max-width:map.get($breakpoints,$name) - 0.02px){@content;}
+}

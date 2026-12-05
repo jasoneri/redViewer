@@ -3,17 +3,17 @@ import type { AppState } from './useAppState'
 import type { useMobileAppShellControllerModel } from './useAppShellController'
 import {
   APP_VERSION_FALLBACK,
-  downloadAuthorAvatarToLocalStorage,
-  warmSkinBundle,
-  readStoredSkinAssets,
+  downloadAuthorAvatar,
+  mergeSkinAssets,
+  readCachedSkinAssets,
+  readStoredAuthorAvatar,
+  refreshSkinAssets,
   queryParam,
   type SkinAssets,
 } from './appMeta'
 import {
   READER_SETTINGS_KEY,
   clampReaderFloatingControlPosition,
-  readerChromeShouldShow,
-  readerChromeShouldShowPage,
   type ReaderFloatingControlPosition,
   type ReaderItem,
   type ReaderMode,
@@ -42,7 +42,7 @@ import type { EdgeAction } from '../library-workspace/EdgeTools'
 import type { useMobileShelfModel } from '../library-workspace/useMobileShelfModel'
 import type { useMobileReaderRuntimeModel } from '../reader-workspace/useReaderRuntime'
 
-type View = 'library' | 'downloads' | 'reader' | 'acquire'
+type View = 'library' | 'downloads' | 'reader' | 'acquire' | 'webdav'
 
 type AppWorkspaceLifecycleDeps = {
   activeItem: ReaderItem | null
@@ -120,31 +120,58 @@ type AppWorkspaceLifecycleDeps = {
 
 export function useAppWorkspaceLifecycle(deps: AppWorkspaceLifecycleDeps) {
   useEffect(() => {
-    if (deps.authorAvatarSrc) return
     let cancelled = false
-    void deps.downloadAuthorAvatar(deps.backendUrl)
-      .then((avatar) => {
-        if (!cancelled) deps.setAuthorAvatarSrc(avatar)
-      })
-      .catch(() => {
-        if (!cancelled) deps.setAuthorAvatarSrc('')
-      })
+
+    void (async () => {
+      // Cache first: the avatar is a remote image, so a LAN-only launch must paint the
+      // stored bytes without touching the network.
+      try {
+        const cached = await readStoredAuthorAvatar()
+        if (!cancelled && cached) deps.setAuthorAvatarSrc(cached)
+      } catch (error) {
+        console.warn('[avatar] 本地头像缓存读取失败', error)
+      }
+
+      // Then refresh. A failure here keeps the cached avatar instead of clearing it.
+      try {
+        const avatar = await deps.downloadAuthorAvatar(deps.backendUrl)
+        if (!cancelled && avatar) deps.setAuthorAvatarSrc(avatar)
+      } catch (error) {
+        console.warn('[avatar] 作者头像刷新失败，保留本地缓存', error)
+      }
+    })()
+
     return () => {
       cancelled = true
     }
-  }, [deps.authorAvatarSrc, deps.backendUrl])
+  }, [deps.backendUrl])
 
   useEffect(() => {
     let cancelled = false
-    const cached = readStoredSkinAssets(deps.selectedSkin)
-    if (cached) deps.setSkinAssets(cached)
 
-    void warmSkinBundle(deps.selectedSkin).then((bundle) => {
-      if (!cancelled) {
-        const assets = bundle[deps.selectedSkin]
-        if (assets) deps.setSkinAssets(assets)
+    void (async () => {
+      // Paint the cached bytes first. This is the LAN-only path: it resolves without any
+      // network call, so the skin, toast icons, and RV Agent cards are correct on the first
+      // frame instead of staying blank until a stalled CDN fetch times out.
+      try {
+        const cached = await readCachedSkinAssets(deps.selectedSkin)
+        if (cancelled) return
+        if (cached) deps.setSkinAssets((prev) => mergeSkinAssets(prev, cached))
+      } catch (error) {
+        // Hydration is best-effort; never let it abort the refresh below.
+        console.warn('[skin] 本地皮肤缓存读取失败', error)
       }
-    })
+
+      try {
+        const refreshed = await refreshSkinAssets(deps.selectedSkin)
+        if (cancelled) return
+        // Merged, not replaced: a partial result (one slot unreadable, one CDN fetch failed)
+        // must not blank slots the UI already painted.
+        if (refreshed) deps.setSkinAssets((prev) => mergeSkinAssets(prev, refreshed))
+      } catch (error) {
+        console.warn('[skin] 皮肤资源刷新失败', error)
+      }
+    })()
 
     return () => {
       cancelled = true
@@ -409,14 +436,11 @@ export function useAppWorkspaceLifecycle(deps: AppWorkspaceLifecycleDeps) {
     deps.setReaderMaxScrollTop(0)
   }, [deps.activeItem?.id, deps.readerMode, deps.readerPages.length, deps.view])
 
-  useEffect(() => {
-    if (deps.view !== 'reader' || !deps.readerPages.length || deps.readerSettingsOpen || deps.readerFloatingControlUnlocked) return
-    const shouldForceBoundaryChrome = deps.readerMode === 'scroll'
-      ? readerChromeShouldShow(deps.readerScrollTop, deps.readerMaxScrollTop, deps.readerPages.length)
-      : readerChromeShouldShowPage(deps.pageIndex, deps.readerPages.length)
-    if (!shouldForceBoundaryChrome) return
-    deps.setReaderChromeVisible((visible) => (visible ? visible : true))
-  }, [deps.pageIndex, deps.readerFloatingControlUnlocked, deps.readerMaxScrollTop, deps.readerMode, deps.readerPages.length, deps.readerScrollTop, deps.readerSettingsOpen, deps.view])
+  // R16(v20)：原「边界页强制显示顶栏」effect 已删除——15%/85% 阈值判据随 `chromeHideAfterPages`
+  // 重构废弃，该 effect 的存在理由（书首/书尾强制亮顶栏）不复存在；且它绕过 runtime 的手动窗口守卫，
+  // 保留会把齿轮唤出的 3s 窗口压掉。显隐现在由三处负责：开书入口（chromeVisibleForPage）、
+  // runtime 自动写点（applyAutoReaderChrome，带手动窗口守卫）、ReaderWorkspace 的 0 档兜底 effect。
+  // 若后续需要「进入阅读器按档位重放显隐」，应在 runtime 内实现（守卫天然生效），不要恢复本 effect。
 
   useEffect(() => {
     let cancelled = false
@@ -575,7 +599,7 @@ export function useMobileWorkspaceLifecycleModel(appState: AppState, deps: Mobil
     scrollProgressTimerRef,
     checkBackend: deps.appShellController.checkBackend,
     clearReaderPageFlip: deps.readerRuntime.clearReaderPageFlip,
-    downloadAuthorAvatar: downloadAuthorAvatarToLocalStorage,
+    downloadAuthorAvatar,
     loadManifest: deps.shelfModel.loadManifest,
     refreshCache: deps.appShellController.refreshCache,
     refreshCacheSummary: deps.appShellController.refreshCacheSummary,

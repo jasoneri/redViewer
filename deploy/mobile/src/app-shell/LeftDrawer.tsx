@@ -1,14 +1,28 @@
 import { TreeSelect, type TreeSelectProps } from 'antd'
-import { CircleHelp, CornerDownLeft, FolderOpen, Globe2, Grid2X2, LoaderCircle, Radar, Search, Settings, X } from 'lucide-react'
-import { useState } from 'react'
-import type { ReactNode, RefObject } from 'react'
+import { CircleHelp, CloudDownload, CornerDownLeft, FolderOpen, Globe2, Grid2X2, LoaderCircle, Radar, Search, Settings, X } from 'lucide-react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import type { PointerEvent as ReactPointerEvent, ReactNode, RefObject } from 'react'
 import { CustomIcon } from '../icons/CustomIcon'
 import { ConfDrawerSaveButton, useConfDrawerSaveFeedback } from '../shared/confDrawerSaveFeedback'
 import { StatusBadgeIcon } from '../shared/Cover'
-import { InputHistoryMenu } from '../shared/NativeDropdownMenu'
 
-export type DrawerView = 'library' | 'downloads' | 'reader' | 'acquire'
-export type DrawerTabView = 'library' | 'downloads' | 'acquire'
+/** RVUX005：nav / settings 的上下顺序，持久化于 rv_mobile_drawer_section_order。 */
+type DrawerSectionOrder = 'nav-first' | 'settings-first'
+const DRAWER_ORDER_KEY = 'rv_mobile_drawer_section_order'
+const ORDER_SWITCH_PX = 28
+
+function readDrawerOrder(): DrawerSectionOrder {
+  try {
+    return window.localStorage.getItem(DRAWER_ORDER_KEY) === 'settings-first' ? 'settings-first' : 'nav-first'
+  } catch {
+    return 'nav-first'
+  }
+}
+import { InputHistoryMenu } from '../shared/NativeDropdownMenu'
+import { useCacheQueueSummary } from '../offline-cache/useCacheTask'
+
+export type DrawerView = 'library' | 'downloads' | 'reader' | 'acquire' | 'webdav'
+export type DrawerTabView = 'library' | 'downloads' | 'acquire' | 'webdav'
 
 export type FilesystemNode = {
   title: string
@@ -65,12 +79,14 @@ export type LibraryDrawerLinks = {
   docs: string
   faq: string
   issues: string
-  releases: string
 }
 
 export type LeftDrawerActions = {
   changeFilesystemExpandedKeys: (keys: FilesystemExpandedKeys) => void
+  /** 应用内检查更新（读 updater feed，有更新则打开 APK 下载页）。 */
+  checkAppUpdate: () => Promise<void> | void
   clearCache: () => Promise<void> | void
+  clearCacheQueue: () => void
   cleanupInvalidCache: () => Promise<void> | void
   clearBackendDraft: () => void
   discoverBackend: () => Promise<void> | void
@@ -100,6 +116,9 @@ export type LeftDrawerProps = {
   links: LibraryDrawerLinks
   actions: LeftDrawerActions
   acquireSettings: ReactNode
+  webdavSettings: ReactNode
+  /** 「接收」入口是否可见；关闭时该 tab 不渲染，nav 列数同步收窄。 */
+  webdavEntryEnabled: boolean
 }
 
 export function LeftDrawer({
@@ -112,7 +131,65 @@ export function LeftDrawer({
   links,
   actions,
   acquireSettings,
+  webdavSettings,
+  webdavEntryEnabled,
 }: LeftDrawerProps) {
+  // 「改变上下位置」= 交换 nav / settings 两块的整体顺序（单手可达），用 grid order 只改视觉位置。
+  // 入口是 nav 最左侧的窄图标按钮：点击 / 上下拖动 / 方向键三种等价操作。
+  const [order, setOrder] = useState<DrawerSectionOrder>(readDrawerOrder)
+  const [isDraggingGrip, setIsDraggingGrip] = useState(false)
+  const dragRef = useRef<{ startY: number; pointerId: number } | null>(null)
+  const draggedRef = useRef(false)
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(DRAWER_ORDER_KEY, order)
+    } catch {
+      // 隐私模式下不记忆，本次会话仍可切换。
+    }
+  }, [order])
+
+  const switchOrder = useCallback((next: DrawerSectionOrder) => {
+    setOrder((prev) => (prev === next ? prev : next))
+  }, [])
+
+  const onGripPointerDown = useCallback((event: ReactPointerEvent<HTMLButtonElement>) => {
+    if (event.button !== 0 || !event.isPrimary) return
+    event.preventDefault()
+    draggedRef.current = false
+    dragRef.current = { startY: event.clientY, pointerId: event.pointerId }
+    event.currentTarget.setPointerCapture?.(event.pointerId)
+    setIsDraggingGrip(true)
+  }, [])
+
+  const onGripPointerMove = useCallback((event: ReactPointerEvent<HTMLButtonElement>) => {
+    const drag = dragRef.current
+    if (!drag || event.pointerId !== drag.pointerId) return
+    const deltaY = event.clientY - drag.startY
+    if (Math.abs(deltaY) < ORDER_SWITCH_PX) return
+    dragRef.current = null
+    draggedRef.current = true
+    setIsDraggingGrip(false)
+    // 向下拖：导航送到底部（单手可达）；向上拖：导航回顶部。
+    switchOrder(deltaY > 0 ? 'settings-first' : 'nav-first')
+  }, [switchOrder])
+
+  const onGripPointerUp = useCallback((event: ReactPointerEvent<HTMLButtonElement>) => {
+    const drag = dragRef.current
+    if (drag) event.currentTarget.releasePointerCapture?.(drag.pointerId)
+    dragRef.current = null
+    setIsDraggingGrip(false)
+  }, [])
+
+  const onGripClick = useCallback(() => {
+    // 拖完的 click 不再二次切换；点击本身提供与手势等价的操作。
+    if (draggedRef.current) {
+      draggedRef.current = false
+      return
+    }
+    switchOrder(order === 'nav-first' ? 'settings-first' : 'nav-first')
+  }, [order, switchOrder])
+
   return (
     <>
       <button
@@ -121,8 +198,26 @@ export function LeftDrawer({
         aria-label="关闭菜单"
         tabIndex={open ? 0 : -1}
       />
-      <aside className={`left-drawer ${open ? 'open' : ''}`} aria-label="应用菜单" aria-hidden={!open}>
+      <aside className={`left-drawer order-${order} ${open ? 'open' : ''}`} aria-label="应用菜单" aria-hidden={!open}>
         <nav className="drawer-nav">
+          <button
+            type="button"
+            className={`icon-only-btn drawer-order-toggle${isDraggingGrip ? ' is-dragging' : ''}${order === 'nav-first' ? ' is-flipped' : ''}`}
+            aria-label={order === 'nav-first'
+              ? '导航在上，点击或向下拖动把导航移到底部'
+              : '导航在下，点击或向上拖动把导航移回顶部'}
+            onPointerDown={onGripPointerDown}
+            onPointerMove={onGripPointerMove}
+            onPointerUp={onGripPointerUp}
+            onPointerCancel={onGripPointerUp}
+            onClick={onGripClick}
+            onKeyDown={(event) => {
+              if (event.key === 'ArrowDown') { event.preventDefault(); switchOrder('settings-first') }
+              if (event.key === 'ArrowUp') { event.preventDefault(); switchOrder('nav-first') }
+            }}
+          >
+            <CustomIcon name="bottomToTop" size={16} />
+          </button>
           <button className={activeView === 'library' ? 'active' : ''} onClick={() => onOpenTab('library')}>
             <Grid2X2 size={18} />
             <span>书架</span>
@@ -135,6 +230,12 @@ export function LeftDrawer({
             <Search size={18} />
             <span>CGS</span>
           </button>
+          {webdavEntryEnabled && (
+            <button className={activeView === 'webdav' ? 'active' : ''} onClick={() => onOpenTab('webdav')}>
+              <CloudDownload size={18} />
+              <span>接收</span>
+            </button>
+          )}
         </nav>
         <div className="drawer-settings">
           {activeView === 'library' && (
@@ -147,6 +248,7 @@ export function LeftDrawer({
             </>
           )}
           {activeView === 'acquire' && acquireSettings}
+          {activeView === 'webdav' && webdavSettings}
         </div>
         {libraryView.settingsBottomGifSrc && (
           <img 
@@ -338,7 +440,7 @@ function LibraryDrawerCards({
               <CustomIcon name="changelog" size={18} />
               <span>更新日志</span>
             </button>
-            <button type="button" className="drawer-action-card" onClick={() => void actions.openExternalLink(links.releases, '检查更新')}>
+            <button type="button" className="drawer-action-card" aria-label="检查更新" onClick={() => void actions.checkAppUpdate()}>
               <CustomIcon name="releaseCheck" size={18} />
               <span>检查更新</span>
             </button>
@@ -384,6 +486,37 @@ function LibraryDrawerCards({
   )
 }
 
+/**
+ * Live queue summary for the downloads card.
+ *
+ * Subscribes on its own instead of receiving a pre-formatted string: the per-page
+ * `done/total` changes once per page, and routing it through the App-level drawer model would
+ * re-render the whole app for a number only this row displays.
+ */
+function CacheQueueRow({ onClear }: { onClear: () => void }) {
+  const queue = useCacheQueueSummary()
+  if (!queue.total) return null
+  const text = [
+    queue.pending ? `排队 ${queue.pending}` : '',
+    queue.runningLabel ? `下载中 ${queue.runningLabel}` : '',
+  ].filter(Boolean).join(' · ')
+
+  return (
+    <>
+      <div className="drawer-info-row">
+        <span className="drawer-info-label">缓存队列</span>
+        <strong>{text}</strong>
+      </div>
+      <div className="drawer-action-grid" aria-label="缓存队列操作">
+        <button type="button" className="drawer-action-card" onClick={onClear}>
+          <CustomIcon name="cacheClean" size={18} />
+          <span>清空队列</span>
+        </button>
+      </div>
+    </>
+  )
+}
+
 function DownloadsDrawerCard({
   drawerView,
   actions,
@@ -405,6 +538,7 @@ function DownloadsDrawerCard({
           <strong>{drawerView.cacheSummaryText}</strong>
         </div>
         <span className="drawer-link-note">{drawerView.cacheSummaryHint}</span>
+        <CacheQueueRow onClear={actions.clearCacheQueue} />
         <div className="drawer-action-grid" aria-label="离线缓存操作">
           <button
             type="button"

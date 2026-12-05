@@ -2,37 +2,37 @@
   <el-container>
     <el-header v-if="btnGroupPosition === 'top'" height="5vh" :style="`min-height: 40px`" v-show="showBtn">
       <el-button-group style="width: 100%; height: 100%;" id="top-btn-group">
-        <TopBtnGroupOfBook :nextBook="nextBook" :previousBook="previousBook" />
+        <TopBtnGroupOfBook :nextBook="nextBook" :previousBook="previousBook" :back-to="backTo"
+                           :on-open-settings="openSettings" />
       </el-button-group>
     </el-header>
     <el-main id="main">
-      <!-- 滚动模式 -->
+      <!-- 滚动模式：虚拟列表 + 原生细滚动条（reader-perf-plan-ui4.md P0-A/P0-B） -->
       <template v-if="readingMode === 'scroll'">
-        <el-scrollbar class="demo-image__lazy" :height="showBtn?`90vh`:`95vh`" always
-        ref="scrollbarRef" @scroll.native.capture="handleRealScroll">
-          <div ref="imageContainer">
-            <el-image
-              v-for="url in imgUrls.arr"
-              :key="url"
-              :src="url"
-              :lazy="!settingsStore.displaySettings.showSlider"
-              @load="handleImageLoad"
-            />
-            <el-empty class="custom-empty" v-if="!loadedFlag && imgUrls.arr.length===0"
-              image="/empty.png" :description="errorText" />
-          </div>
-          <topBottom v-if="settingsStore.displaySettings.showNavBtn" :scrollbarRef="scrollbarRef" />
-        </el-scrollbar>
-        <!-- 滚动模式滑块 -->
-        <div v-if="settingsStore.displaySettings.showSlider" class="slider-container">
-          <el-icon class="edit-pen" @click="saveCurrScrollTop">
-            <EditPen />
-          </el-icon>
+        <VirtualScrollReader
+          ref="scrollRef"
+          :style="{ height: showBtn ? '90vh' : '95vh' }"
+          :imgUrls="imgUrls.arr"
+          :restore-page="restorePage"
+          :restore-px="restorePx"
+          :restore-px-width="restorePxWidth"
+          @scroll="handleRealScroll"
+          @pageChange="onScrollPageChange"
+          @imagesettled="onImagesSettled"
+          @centerTap="openSettings"
+        />
+        <el-empty class="custom-empty" v-if="imgUrls.arr.length===0"
+          image="/empty.png" :description="errorText" />
+        <topBottom v-if="settingsStore.displaySettings.showNavBtn" :scrollbarRef="scrollShim" />
+        <!-- 滚动模式滑块（进度自动记录于退出/切页，无需手动按钮） -->
+        <div v-if="settingsStore.displaySettings.showSlider" class="slider-container"
+             :class="{ 'is-docked': btnGroupPosition === 'bottom' }" @click.stop>
           <el-slider
             v-model="currScrollTop"
             :max="maxScrollHeight"
             :show-tooltip="false"
             @input="inputSlider"
+            @change="flushProgress"
           />
         </div>
       </template>
@@ -42,9 +42,24 @@
         v-else
         :imgUrls="imgUrls.arr"
         :bookName="route.query.book"
+        :ep="route.query.ep || ''"
         :class="{ 'page-reader-fullscreen': !showBtn }"
+        @pageChange="onReaderPageChange"
+        @centerTap="openSettings"
         @showBtnChange="(v) => showBtn = v"
       />
+
+      <!-- 中央设置对话框（reader-polish.md §1）：手势点中央带 / 右上齿轮，同一个入口 -->
+      <ReaderSettingsDialog
+        v-model:visible="settingsVisible"
+        :book="route.query.book || ''"
+        :ep="route.query.ep || ''"
+        :back-to="backTo"
+        @open-scroll-speed="scrollSpeedVisible = true"
+        @clear-record="onClearRecord"
+        @back="goBack"
+      />
+      <ScrollSpeedDialog v-model:visible="scrollSpeedVisible" />
       
       <div v-show="showBtn">
         <bookHandleBtn
@@ -55,7 +70,8 @@
     </el-main>
     <el-footer v-if="btnGroupPosition === 'bottom'" height="5vh" :style="`min-height: 40px`" v-show="showBtn">
       <el-button-group style="width: 100%; height: 100%;" id="bottom-btn-group">
-        <TopBtnGroupOfBook :nextBook="nextBook" :previousBook="previousBook" />
+        <TopBtnGroupOfBook :nextBook="nextBook" :previousBook="previousBook" :back-to="backTo"
+                           :on-open-settings="openSettings" />
       </el-button-group>
     </el-footer>
   </el-container>
@@ -65,24 +81,24 @@
     import {backend,bookList,filteredBookList,buildUrl} from '@/static/store.js'
     import axios from 'axios'
     import {useRoute,useRouter} from 'vue-router'
-    import {reactive,markRaw,computed,ref,h} from "vue"
+    import {reactive,markRaw,computed,ref} from "vue"
     import {ElMessageBox} from 'element-plus'
     import bookHandleBtn from '@/components/bookHandleBtn.vue'
     import {Delete, Finished, Warning,} from "@element-plus/icons-vue"
     import topBottom from '@/components/topBottom.vue'
     import TopBtnGroupOfBook from '@/components/TopBtnGroupOfBook.vue'
     import PageReader from '@/components/func/PageReader.vue'
+    import VirtualScrollReader from '@/components/func/VirtualScrollReader.vue'
+    import ReaderSettingsDialog from '@/components/func/ReaderSettingsDialog.vue'
+    import ScrollSpeedDialog from '@/components/func/ScrollSpeedDialog.vue'
+    import { readProgress, writeProgress, clearProgress, createProgressRecorder, recordLastReadEpisode } from '@/components/func/readingProgress.js'
 
-// [slider.vue] script
-import {EditPen} from "@element-plus/icons-vue";
 import {onMounted, onBeforeUnmount, nextTick, watch} from "vue";
-import { ElMessage,ElNotification } from 'element-plus'
+import { ElMessage } from 'element-plus'
 import { useSettingsStore } from '@/static/store'
-import { debounce } from 'lodash-es';
 const settingsStore = useSettingsStore()
 const imageContainer = ref(null) // 引用图片容器
 const maxScrollHeight = ref(0)   // 最大滚动高度
-// [slider.vue] script end
 
     const route = useRoute()
     const router = useRouter()
@@ -96,6 +112,153 @@ const maxScrollHeight = ref(0)   // 最大滚动高度
     const errorText = computed(() => '已经说过没图片了！..')
     const readingMode = computed(() => settingsStore.displaySettings.readingMode || 'scroll')
     const btnGroupPosition = computed(() => settingsStore.displaySettings.btnGroupPosition || 'top')
+
+    // ---------- 中央设置对话框（reader-polish.md §1）：两条入口 → 同一 dialog ----------
+    const settingsVisible = ref(false)
+    const scrollSpeedVisible = ref(false)
+    // 打开前先落一次进度，避免改设置过程中途退出丢掉当前位置
+    const openSettings = () => {
+      flushProgress()
+      settingsVisible.value = true
+    }
+    const onClearRecord = ({ book }) => {
+      clearProgress(settingsStore, book, route.query.ep || '')
+      ElMessage.success('已清除本书记录')
+    }
+
+    // ---------- 进度自动记录（reader-polish.md P1-C） ----------
+    // 单一写入入口 + 800ms 防抖静默落盘；导航/删书/关闭页面前 flush，任何动作后都已记录。
+    //
+    // 为什么不直接用 route.query：onBeforeUnmount 触发时路由**已经**是下一跳（/ep_list），
+    // 此时 route.query.ep 为空，本次会话的页码会被写进「整本裸键」(lib␟book␟)，
+    // 而裸键的 at 最新会顶掉真正的最近章节，让 ep_list 的恢复阅读永远退回第一话。
+    // 因此用「本组件最近一次看到的 book/ep」——只在阅读页自己身上变化，不跟随离场路由。
+    const progressBookKey = ref(route.query.book || '')
+    const progressEpKey = ref(route.query.ep || '')
+    watch(
+      () => [route.query.book, route.query.ep],
+      ([book, ep]) => {
+        // 仅当仍停留在阅读页时才更新（离开时 query 会变成下一跳的参数）
+        if (route.path !== '/book') return
+        progressBookKey.value = book || ''
+        progressEpKey.value = ep || ''
+      }
+    )
+    const progressRecorder = createProgressRecorder(
+      settingsStore,
+      () => progressBookKey.value,
+      () => progressEpKey.value,
+      800
+    )
+    // 打开章节 = 正在读这一话：进入时就记「最近读章节」指针。
+    // 为什么不能只靠退出时的 flush：flush 要求 pageTotal > 0，图片还没加载完就离开时
+    // 根本没有页数，指针永远不更新，恢复阅读按钮就锁死在旧章节上（永远第01話的成因之一）。
+    const markChapterOpened = () => {
+      if (progressBookKey.value && progressEpKey.value) {
+        recordLastReadEpisode(settingsStore, progressBookKey.value, progressEpKey.value)
+      }
+    }
+    markChapterOpened()
+    watch(() => [progressBookKey.value, progressEpKey.value], markChapterOpened)
+    // 滚动模式的当前页（页语义，由虚拟列表上报）
+    const scrollPage = ref(0)
+    const scrollTotal = ref(0)
+    // 滚动模式的像素提示：页语义是权威字段，px 只用来精确还原（估算高累积漂移的兜底）
+    const scrollPx = ref(0)
+    const scrollPxWidth = ref(0)
+    const flushProgress = () => {
+      if (readingMode.value === 'page') {
+        if (readerPageTotal.value > 0) progressRecorder.push(readerPage.value, readerPageTotal.value)
+      } else {
+        // 卸载/关页面这一刻，rAF 上报的 ref 可能还是上一帧的旧值 —— 直接向组件要实时快照。
+        // 这就是「滚到某处立刻关页」也能落对位置的原因（实测 120000 → 重开还原）。
+        const snap = scrollRef.value && scrollRef.value.snapshot ? scrollRef.value.snapshot() : null
+        const page = snap ? snap.page : scrollPage.value
+        const total = snap ? snap.pageTotal : scrollTotal.value
+        if (total > 0) {
+          const px = snap ? snap.scrollTop : scrollPx.value
+          const w = (snap ? snap.contentWidth : scrollPxWidth.value) || 0
+          progressRecorder.push(page, total, { px: Math.round(px), w: Math.round(w) })
+        }
+      }
+      progressRecorder.flush()
+    }
+    // 关页面/切后台也落一次：不依赖用户点任何按钮
+    let readerUnmounted = false
+    const onPageHide = () => {
+      if (!readerUnmounted) flushProgress()
+    }
+    const onVisibilityChange = () => {
+      if (!readerUnmounted && document.visibilityState === 'hidden') onPageHide()
+    }
+    if (typeof window !== 'undefined') {
+      window.addEventListener('beforeunload', onPageHide)
+      window.addEventListener('pagehide', onPageHide)
+      document.addEventListener('visibilitychange', onVisibilityChange)
+    }
+    onBeforeUnmount(() => {
+      flushProgress()
+      readerUnmounted = true
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('beforeunload', onPageHide)
+        window.removeEventListener('pagehide', onPageHide)
+        document.removeEventListener('visibilitychange', onVisibilityChange)
+      }
+    })
+
+    // ---------- 滚动模式：虚拟列表接线（reader-perf-plan-ui4.md P0-A/P0-B） ----------
+    const scrollRef = ref(null)
+    // topBottom 只用到 setScrollTop / wrapRef，用适配器零改动复用它
+    const scrollShim = {
+      get wrapRef() { return scrollRef.value?.getWrapEl() || null },
+      setScrollTop: (v) => scrollRef.value?.setScrollTop(v)
+    }
+    // 还原目标：页语义（v2）优先按页索引还原，v1 旧记录是图索引，同样按索引用
+    const restoreRecord = computed(() => readProgress(settingsStore, route.query.book || '', route.query.ep || ''))
+    const restorePage = computed(() => {
+      const rec = restoreRecord.value
+      if (rec == null) return 0
+      if (typeof rec === 'number') return Math.max(0, rec)
+      const page = Number(rec.page) || 0
+      // 对齐约束③：越界记录丢弃，宁可从第一页读也不落到空白
+      if (rec.pageTotal && page >= rec.pageTotal) return 0
+      return Math.max(0, page)
+    })
+    // 像素提示只在「记录时的内容宽 == 当前内容宽」时生效（组件内部再校验一次）
+    const restorePx = computed(() => Number(restoreRecord.value?.px) || 0)
+    const restorePxWidth = computed(() => Number(restoreRecord.value?.w) || 0)
+    const handleRealScroll = ({ scrollTop, maxScrollTop, contentWidth }) => {
+      currScrollTop.value = scrollTop
+      maxScrollHeight.value = maxScrollTop
+      scrollPx.value = scrollTop
+      if (contentWidth) scrollPxWidth.value = contentWidth
+      const thresholdVal = maxScrollTop * btnShowThreshold
+      showBtn.value =
+        scrollTop <= thresholdVal ||
+        scrollTop >= maxScrollTop - thresholdVal
+    }
+    const inputSlider = (scrollTopVal) => {
+      scrollRef.value?.setScrollTop(scrollTopVal)
+    }
+    const onScrollPageChange = (page, total) => {
+      // total=0 是虚拟列表还没布局完的首个空上报：不能拿它写存档，
+      // 否则打开即把上次读到的页覆盖成第 0 页（还原看起来「失效」）
+      if (!total) return
+      scrollPage.value = page
+      scrollTotal.value = total
+      // 滚动即自动记录（防抖落盘），不再需要用户点「记录当前页」
+      progressRecorder.push(page, total,
+        { px: Math.round(currScrollTop.value), w: Math.round(scrollPxWidth.value) })
+    }
+    const onImagesSettled = (loaded, total) => {
+      loadedImages.value = loaded
+      if (total) totalImages.value = total
+    }
+
+    // 信息架构（menu-ia-audit.md P0-3）：带 ep 进来返回章节列表，否则回书库；不再裸 router.back()
+    const backTo = computed(() => route.query.ep ? { path: '/ep_list', query: { book: route.query.book } } : { path: '/' })
+    // 设置面板「返回上级」：退出前先落进度（与顶部返回钮同语义）
+    const goBack = () => router.push(backTo.value)
 
     const getBook = async(book, ep, callBack) => {
       const params = ep ? { ep } : {};
@@ -138,6 +301,8 @@ const maxScrollHeight = ref(0)   // 最大滚动高度
     }
     init()
     function triggerInit(book, ep = null){
+      // 换书/换章前先落当前进度：任何导航动作都自动记录（reader-polish.md P1-C）
+      flushProgress()
       imgUrls.arr = []
       const query = ep ? { book, ep } : { book }
       router.replace({path:'/book', query})
@@ -204,11 +369,17 @@ const maxScrollHeight = ref(0)   // 最大滚动高度
         if (idx !== -1) filteredBookList.arr.splice(idx, 1)
       }
     }
-    function retainCallBack(done, path) {removeFromList(); MsgOpen(done, Finished, 'success', path)}
-    function removeCallBack(done, path) {removeFromList(); MsgOpen(done, Warning, 'warning', path)}
-    function delCallBack(done, path) {removeFromList(); MsgOpen(done, Delete, 'error', path)}
+    function retainCallBack(done, path) {flushProgress(); removeFromList(); MsgOpen(done, Finished, 'success', path)}
+    function removeCallBack(done, path) {flushProgress(); removeFromList(); MsgOpen(done, Warning, 'warning', path)}
+    function delCallBack(done, path) {
+      // 删书：先落一次进度再清记录（顺序不能反，否则清理会被随后的 flush 写回来）
+      flushProgress()
+      clearProgress(settingsStore, route.query.book || '', route.query.ep || '')
+      removeFromList()
+      MsgOpen(done, Delete, 'error', path)
+    }
     const MsgOpen = (handle, _ico, _type, book) => {
-      function back_index(){router.push({path: '/'})}
+      function back_index(){flushProgress(); router.push(backTo.value)}
       function goNext() {
         if (savedNextBook.value) {
           triggerInit(savedNextBook.value.book, savedNextBook.value.ep)
@@ -240,119 +411,34 @@ const maxScrollHeight = ref(0)   // 最大滚动高度
       })
     }
 
-    const handleRealScroll = (e) => {
-      const scrollTop = e.target.scrollTop
-      currScrollTop.value = scrollTop
-
-      const maxScrollTop = e.target.scrollHeight - e.target.clientHeight
-      const thresholdVal = maxScrollTop * btnShowThreshold
-      showBtn.value = 
-        scrollTop <= thresholdVal || 
-        scrollTop >= maxScrollTop - thresholdVal
-    }
-    const inputSlider = (scrollTopVal) => {
-      scrollbarRef.value?.setScrollTop(scrollTopVal)
-    }
-
-// [slider.vue] script
-const handleImageLoad = () => {
-  loadedImages.value++
-  if (loadedImages.value === totalImages.value && totalImages.value > 0) {
-    nextTick(() => {
-      calculateTotalHeight()
-      const savedScrollTop = settingsStore.getScrollTopRecord(route.query.book)
-      savedScrollTop && scroll2Top(savedScrollTop)
-    })
-  }
+// ---------- 翻页模式进度上报（喂给上面的 progressRecorder） ----------
+// 翻页模式的当前页/总页数来自 PageReader 的 pageChange（页语义，双页模式下也是页数）
+const readerPage = ref(0)
+const readerPageTotal = ref(0)
+const onReaderPageChange = (page, total) => {
+  readerPage.value = page
+  readerPageTotal.value = total
+  // 翻页即自动记录（防抖），与滚动模式共用同一写入口
+  if (total > 0) progressRecorder.push(page, total)
 }
-const loadedFlag = computed(() => {
-  if (totalImages.value === 0) return
-  const _loadFlag = loadedImages.value === totalImages.value
-  if (!settingsStore.displaySettings.showSlider && _loadFlag) return true;
-  if (!imageContainer.value) return _loadFlag;
-  const imgs = imageContainer.value.querySelectorAll('.el-image');
-  return !imgs || imgs.length === totalImages.value
+
+// 滑块开关不再需要「重建全部图片」：虚拟列表让懒加载与滑块彻底解耦
+// （旧实现在这里把 imgUrls.arr 整体重建一次，217 页时会重新发 219 个请求）
+watch(() => settingsStore.displaySettings.showSlider, () => {
+  nextTick(() => scrollRef.value?.refresh())
 })
-const calculateTotalHeight = () => {
-  if (!imageContainer.value) return;
-  // 获取所有图片元素
-  const images = imageContainer.value.querySelectorAll('.el-image');
-  let totalHeight = 0;
-  // 计算所有图片的总高度
-  images.forEach((img, index) => {
-    const imgHeight = img.offsetHeight;
-    // 解决部分过长书，其最后图片只显示一半左右的情况
-    totalHeight += (index === images.length-1) ? imgHeight * 1.5 : imgHeight
-  });
-  // 设置最大滚动高度（总高度减去视口高度）
-  const scrollWrap = scrollbarRef.value?.wrap$;
-  maxScrollHeight.value = scrollWrap 
-    ? Math.max(0, totalHeight - scrollWrap.clientHeight) 
-    : totalHeight
-  console.log('计算最大滚动高度:', maxScrollHeight.value);
-};
-// 保存当前页
-const saveCurrScrollTop = () => {
-  const v = parseInt(currScrollTop.value)
-  settingsStore.saveScrollTopRecord(route.query.book, v)
-  ElMessage.success(`已记录翻滚像素 ${v} `)
-  ElNotification({
-    title: '仅限滚动条可视状态下',
-    message: h('span', { style: 'font-size: large' }, '重读此本会自动跳到此处'),
-    type: 'info',offset: 50,duration: 2800,
-  })
-}
-const scroll2Top = (val) => {
-  if (settingsStore.displaySettings.showSlider && !loadedFlag.value && maxScrollHeight.value) {
-    console.log('scroll2Top 循环中！');
-    setTimeout(()=>{scroll2Top(val)}, 150)
-  }
-  if (loadedFlag.value) {
-    currScrollTop.value = val
-    scrollbarRef.value?.setScrollTop(val);
-  }
-}
-// 初始化：计算总高度
-onMounted(() => {
-  if (settingsStore.displaySettings.showSlider) {
-    nextTick(calculateTotalHeight);
-  }
-});
-
-// 监听滑块显示状态变化
-watch(() => settingsStore.displaySettings.showSlider, (newValue, oldValue) => {
-  if (newValue && oldValue === false) {
-    // 强制重新渲染所有图片（取消懒加载）
-    const urls = [...imgUrls.arr];
-    imgUrls.arr = [];
-    nextTick(() => {
-      imgUrls.arr = urls;
-      loadedImages.value = 0;
-      totalImages.value = urls.length;
-    });
-  }
-});
 </script>
 
 <style lang="scss" scoped>
   @use '@/styles/book.scss';
   @use '@/styles/empty.scss';
+  @use '@/styles/reader-slider' as readerSlider;
 
-  // [slider.vue] scss
+  /* 与翻页模式滑块共用容器契约（一律半透明衬底 + 工具栏置底抬高）：styles/_reader-slider.scss */
   .slider-container {
-    position: fixed;
-    bottom: 3.2vh;
-    background: #ffffff04;
-    left: 50%;
-    transform: translateX(-50%);
-    width: 90vw;
+    @include readerSlider.reader-slider-container;
+    /* 滚动模式特有：极薄衬底条（翻页模式是完整胶囊） */
     max-height: 3px;
-    padding: 10px;
-    border-radius: 15px;
-    z-index: 2000;
-    display: flex;
-    align-items: center;
-    gap: 15px;
   }
 
   .edit-pen {

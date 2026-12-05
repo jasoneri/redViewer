@@ -92,9 +92,87 @@ class McpResultCodec:
             status = job.get('status') if isinstance(job, dict) else parsed.get('status')
             if isinstance(status, str):
                 summary['status'] = status
-            for key in ('session_id', 'submitted', 'success'):
+            task = parsed.get('task')
+            if isinstance(task, dict):
+                summary['task_id'] = task.get('task_id') or parsed.get('task_id')
+                if isinstance(task.get('status'), str):
+                    summary['status'] = task['status']
+                if isinstance(task.get('event_count'), int):
+                    summary['event_count'] = task['event_count']
+                if isinstance(task.get('recovery_hint'), dict):
+                    summary['recovery_hint'] = task['recovery_hint']
+                if isinstance(task.get('submit_pressure'), dict):
+                    summary['submit_pressure'] = task['submit_pressure']
+            for key in (
+                'session_id',
+                'submitted',
+                'success',
+                'accepted',
+                'queued',
+                'task_id',
+                'parent_task_id',
+                'book_key',
+                'action',
+                'next_tool',
+                'reason',
+                'mapping_source',
+                'split_source',
+                'remember',
+                'redrive_count',
+                'accepted_count',
+                'total_count',
+                'active_count',
+                'attention_count',
+                'recommended_count',
+                'event_count',
+                'after_event_seq',
+                'next_event_seq',
+                'limit',
+                'code',
+                'message',
+                'isError',
+                'requires_user_confirmation',
+            ):
                 if key in parsed:
                     summary[key] = parsed[key]
+            for key in (
+                'episode_selections',
+                'episode_mappings',
+                'redrive_payload',
+                'redrive_payloads',
+                'redrive_results',
+                'child_task_ids',
+                'selected_episodes',
+                'selected_episode_groups',
+                'split_groups',
+                'candidate_plans',
+                'selected_candidate',
+                'next_arguments',
+                'excluded_book_keys',
+                'completed',
+                'matches',
+                'candidates',
+                'issue',
+                'missing_numbers',
+                'ambiguous',
+                'missing',
+                'invalid_rows',
+                'recovery_hint',
+                'approval',
+                'repair_plan',
+                'recommendations',
+                'maintenance_decisions',
+                'queue',
+                'status_counts',
+                'statuses',
+                'tasks',
+                'supervisor',
+                'submit_pressure',
+            ):
+                if isinstance(parsed.get(key), (dict, list)):
+                    summary[key] = parsed[key]
+            if isinstance(parsed.get('job'), dict):
+                summary['job'] = parsed['job']
             if isinstance(parsed.get('books'), list):
                 summary['books'] = len(parsed['books'])
             if isinstance(parsed.get('sites'), list):

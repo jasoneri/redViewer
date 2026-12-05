@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import type { FormEvent } from 'react';
+import type { SubmitEvent } from 'react';
 import { BrushCleaning, Check, Loader2, Save, Undo2 } from 'lucide-react';
 import * as Tabs from '@radix-ui/react-tabs';
 import { Divider } from '@mui/material';
@@ -21,6 +21,15 @@ export type DesktopAdminState = {
 export type LockKey = keyof DesktopLocksState;
 export type SecretSavePhase = 'idle' | 'loading' | 'success';
 export type LogLevel = 'trace' | 'debug' | 'info' | 'warning' | 'error' | 'critical';
+export type AppUpdatePhase =
+  | 'idle'
+  | 'checking'
+  | 'available'
+  | 'downloading'
+  | 'installing'
+  | 'restarting'
+  | 'upToDate'
+  | 'error';
 
 const LOCK_ROWS: Array<{ key: LockKey; label: string }> = [
   { key: 'config_path', label: '锁定路径配置' },
@@ -52,6 +61,9 @@ type SettingsViewProps = {
   busy: string | null;
   logsCleanupBusy: boolean;
   secretSavePhase: SecretSavePhase;
+  updatePhase: AppUpdatePhase;
+  updateVersion: string | null;
+  updateProgress: number | null;
   onBack: () => void;
   onSecretEdit: () => void;
   onSaveSecret: (secret: string) => Promise<boolean>;
@@ -59,6 +71,7 @@ type SettingsViewProps = {
   onCleanupLogs: () => Promise<void>;
   onToggleLock: (key: LockKey, value: boolean) => Promise<void>;
   onToggleReadOnly: (value: boolean) => Promise<void>;
+  onCheckUpdate: () => Promise<void>;
 };
 
 function RockerSwitch({
@@ -95,6 +108,50 @@ function RockerSwitch({
   );
 }
 
+function UpdateGlyph({ spinning }: { spinning: boolean }) {
+  return (
+    <svg
+      className={spinning ? 'update-glyph spinning' : 'update-glyph'}
+      xmlns="http://www.w3.org/2000/svg"
+      width="1em"
+      height="1em"
+      viewBox="0 0 24 24"
+      aria-hidden="true"
+    >
+      <path d="M0 0h24v24H0z" fill="none" />
+      <path
+        fill="currentColor"
+        d="M12 21q-1.875 0-3.512-.712t-2.85-1.925t-1.925-2.85T3 12t.713-3.512t1.924-2.85t2.85-1.925T12 3q2.05 0 3.888.875T19 6.35V5q0-.425.288-.712T20 4t.713.288T21 5v4q0 .425-.288.713T20 10h-4q-.425 0-.712-.288T15 9t.288-.712T16 8h1.75q-1.025-1.4-2.525-2.2T12 5Q9.075 5 7.038 7.038T5 12t2.038 4.963T12 19q2.375 0 4.25-1.425t2.475-3.675q.125-.4.45-.6t.725-.15q.425.05.675.362t.15.688q-.725 2.975-3.15 4.888T12 21m1-9.4l2.5 2.5q.275.275.275.7t-.275.7t-.7.275t-.7-.275l-2.8-2.8q-.15-.15-.225-.337T11 11.975V8q0-.425.288-.712T12 7t.713.288T13 8z"
+      />
+    </svg>
+  );
+}
+
+function describeUpdatePhase(
+  phase: AppUpdatePhase,
+  updateVersion: string | null,
+  updateProgress: number | null,
+): string {
+  switch (phase) {
+    case 'checking':
+      return '检查中…';
+    case 'available':
+      return updateVersion ? `发现 ${updateVersion}` : '发现新版本';
+    case 'downloading':
+      return updateProgress === null ? '下载中…' : `下载 ${updateProgress}%`;
+    case 'installing':
+      return '安装中…';
+    case 'restarting':
+      return '即将重启…';
+    case 'upToDate':
+      return '已是最新';
+    case 'error':
+      return '更新失败';
+    default:
+      return '检查更新';
+  }
+}
+
 export default function SettingsView({
   state,
   logLevel,
@@ -102,6 +159,9 @@ export default function SettingsView({
   busy,
   logsCleanupBusy,
   secretSavePhase,
+  updatePhase,
+  updateVersion,
+  updateProgress,
   onBack,
   onSecretEdit,
   onSaveSecret,
@@ -109,6 +169,7 @@ export default function SettingsView({
   onCleanupLogs,
   onToggleLock,
   onToggleReadOnly,
+  onCheckUpdate,
 }: SettingsViewProps) {
   const [secret, setSecret] = useState('');
   const locks = state?.locks ?? EMPTY_LOCKS;
@@ -117,8 +178,14 @@ export default function SettingsView({
     [locks],
   );
   const controlsDisabled = busy !== null;
+  const updateBusy =
+    updatePhase === 'checking' ||
+    updatePhase === 'downloading' ||
+    updatePhase === 'installing' ||
+    updatePhase === 'restarting';
+  const updateLabel = describeUpdatePhase(updatePhase, updateVersion, updateProgress);
 
-  const handleSecretSubmit = async (event: FormEvent<HTMLFormElement>) => {
+  const handleSecretSubmit = async (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     const saved = await onSaveSecret(secret);
     if (saved) setSecret('');
@@ -142,7 +209,7 @@ export default function SettingsView({
             <Undo2 size={18} aria-hidden="true" />
           </button>
         </header>
-        
+
         <Tabs.Content value="secret-lock" className="tabs-content">
           <div className="settings-content">
             <form className="secret-panel" onSubmit={handleSecretSubmit}>
@@ -165,7 +232,13 @@ export default function SettingsView({
                   className="save-icon-only"
                   data-phase={secretSavePhase}
                   disabled={busy === 'secret'}
-                  aria-label={secretSavePhase === 'loading' ? '正在保存 secret' : secretSavePhase === 'success' ? 'secret 已保存' : '保存新 secret'}
+                  aria-label={
+                    secretSavePhase === 'loading'
+                      ? '正在保存 secret'
+                      : secretSavePhase === 'success'
+                        ? 'secret 已保存'
+                        : '保存新 secret'
+                  }
                 >
                   <Save className="save-feedback-icon save-origin-icon" size={17} aria-hidden="true" />
                   <Loader2 className="save-feedback-icon save-loader-icon" size={17} aria-hidden="true" />
@@ -210,13 +283,37 @@ export default function SettingsView({
                     )}
                   </button>
                 </div>
-                {error && (
-                  <div className="settings-inline-error" role="alert">
-                    {error}
-                  </div>
-                )}
               </div>
             </section>
+
+            <div className="update-panel" aria-label="应用更新">
+              <button
+                type="button"
+                className="update-check-button"
+                data-phase={updatePhase}
+                disabled={updateBusy}
+                onClick={() => {
+                  void onCheckUpdate();
+                }}
+                aria-label={updateLabel}
+                title={error && updatePhase === 'error' ? error : updateLabel}
+              >
+                <UpdateGlyph spinning={updateBusy} />
+                <span className="update-check-label">{updateLabel}</span>
+                {updatePhase === 'downloading' && updateProgress !== null && (
+                  <span
+                    className="update-progress-bar"
+                    style={{ width: `${Math.max(0, Math.min(100, updateProgress))}%` }}
+                    aria-hidden="true"
+                  />
+                )}
+              </button>
+              {error && (
+                <div className="settings-inline-error" role="alert">
+                  {error}
+                </div>
+              )}
+            </div>
 
             <div className="lock-panel" aria-label="锁控制">
               <div className="lock-row read-only-row">
@@ -229,8 +326,8 @@ export default function SettingsView({
                   onChange={onToggleReadOnly}
                 />
               </div>
-              <Divider 
-                className="lock-divider" 
+              <Divider
+                className="lock-divider"
                 textAlign="left"
                 sx={{
                   marginBlock: '10px 9px',
@@ -244,7 +341,7 @@ export default function SettingsView({
                     fontSize: '14px',
                     color: 'white',
                     textShadow: '0 2px 7px rgba(0, 0, 0, 0.45)',
-                  }
+                  },
                 }}
               >
                 单独锁
@@ -265,7 +362,6 @@ export default function SettingsView({
               </div>
             </div>
           </div>
-
         </Tabs.Content>
       </Tabs.Root>
     </section>

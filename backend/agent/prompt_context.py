@@ -59,6 +59,7 @@ class PromptContextBuilder:
         reset_requested: bool,
     ) -> None:
         self._prompt = req.prompt
+        self._supervisor_mode = req.supervisor_mode
         self._book_context = req.book_context
         self._preference_context = req.preference_context
         self._attached_book_list = req.attached_book_list
@@ -89,6 +90,7 @@ class PromptContextBuilder:
                 book_context=self._book_context,
                 preference_context=self._preference_context,
                 attached_book_list=self._attached_book_list,
+                supervisor_mode=self._supervisor_mode,
             ).build()
             buffer = PromptMessageBuffer(messages)
             buffer.insert_before_user(self._cached_sites_message)
@@ -106,6 +108,8 @@ class PromptContextBuilder:
         preference_message = PreferencePrompt(self._preference_context).message()
         buffer.append_context(preference_message)
         buffer.append_context(self._cached_sites_message)
+        if self._supervisor_mode:
+            buffer.append_context(prompt_system_message('supervisor_mode.md'))
         buffer.append_context(intent_directive)
         buffer.append_user(self._prompt.strip())
         return buffer

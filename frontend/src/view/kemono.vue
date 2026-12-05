@@ -1,9 +1,14 @@
 <template>
     <el-container>
       <el-header>
-        <TopBtnGroup :reload="reload" @send_sort="sv_sort"/>
+        <TopBtnGroup :reload="reload" :show-view-toggle="false" @send_sort="sv_sort"/>
       </el-header>
       <el-main>
+        <PageBreadcrumb :items="breadcrumbItems">
+          <template #leading>
+            <NavMenuButton />
+          </template>
+        </PageBreadcrumb>
         <el-scrollbar>
           <el-table :data="pagedArtists">
             <el-table-column prop="book" label="Artists" >
@@ -28,6 +33,14 @@
     import {backend,kemonoData,sortVal} from "@/static/store.js";
     import topBottom from '@/components/topBottom.vue'
     import TopBtnGroup from '@/components/TopBtnGroup.vue'
+    import PageBreadcrumb from '@/components/PageBreadcrumb.vue'
+    import NavMenuButton from '@/components/NavMenuButton.vue'
+
+    // 信息架构（menu-ia-audit.md P1-1）
+    const breadcrumbItems = computed(() => [
+      { label: '书库', to: { path: '/' } },
+      { label: 'Kemono' },
+    ])
 
     // ------------------------后端交互 & 数据处理
     const getArtists = async(callBack) => {

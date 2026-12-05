@@ -11,7 +11,9 @@ from utils.book_meta import normalize_meta_book_name
 
 
 def episode_sort_key(ep: str) -> tuple[int, str]:
-    digits = "".join(ch for ch in ep if ch.isdigit())
+    # Only ASCII 0-9: str.isdigit() is True for circled/fullwidth digits (e.g. ②)
+    # but int() only accepts ASCII decimal digits.
+    digits = "".join(ch for ch in ep if "0" <= ch <= "9")
     return (int(digits) if digits else 0, ep)
 
 

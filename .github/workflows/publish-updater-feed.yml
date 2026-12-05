@@ -1,0 +1,134 @@
+name: Publish Updater Feed
+
+# Single pinned `updater` release carries ONLY update.json (no payload copies).
+# update.json is the feed for both surfaces; every URL inside it points at the
+# immutable, versioned assets of the release it describes (pot-desktop-style
+# pinned feed) — desktop payloads under `platforms`, the Android build under
+# top-level `android.url`. Nothing is mirrored/renamed, so bytes are stored once
+# per version and a given feed can never point at the wrong APK.
+#
+# Version releases remain the source of truth (payloads + .sig provenance,
+# versioned APK names). This workflow runs only after a release is PUBLISHED,
+# never on drafts — asset download URLs 404 until publish, so composing the
+# feed earlier would ship dead links.
+#
+# Developer flow per release:
+#   1. CI builds desktop payloads + .sig and opens the version release as draft
+#   2. local: bun run mobile:apk-release, then
+#      gh release upload <tag> rv<version>.apk   (attach before publishing)
+#   3. publish the draft in the GitHub UI
+#   4. this workflow composes update.json (android.url -> <tag>/<apk name>)
+#      and publishes it on the `updater` tag
+
+on:
+  release:
+    # Single feed follows the newest PUBLISHED release, beta or stable
+    # (prereleased fires for beta tags, released for stable). Drafts never
+    # trigger anything — asset URLs 404 until publish.
+    types: [prereleased, released]
+  # Manual (re)publish/backfill: compose the feed for an existing version tag,
+  # e.g. to bootstrap the `updater` release without waiting for the next version.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Version tag to compose the feed from (e.g. v1.7.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  feed:
+    # Only version tags may (re)publish the feed. The `updater` release's own
+    # create/edit events must not re-trigger this workflow.
+    if: startsWith(github.event.release.tag_name, 'v') || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Resolve tag
+        id: tag
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "name=${{ inputs.tag }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "name=${{ github.event.release.tag_name }}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout feed composer at the released tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.tag.outputs.name }}
+
+      - name: Download release signatures and APK
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.tag.outputs.name }}
+        run: |
+          mkdir -p dist
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir dist --clobber \
+            --pattern '*.sig' --pattern '*.apk'
+          ls -la dist
+
+      - name: Compose updater feed
+        run: |
+          python3 deploy/scripts/compose_updater_feed.py \
+            --artifacts dist \
+            --version "${{ steps.tag.outputs.name }}" \
+            --tag "${{ steps.tag.outputs.name }}" \
+            --base-url "https://github.com/${{ github.repository }}/releases/download" \
+            --out update.json
+          cat update.json
+
+      - name: Ensure pinned updater release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if ! gh release view updater --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create updater --repo "$GITHUB_REPOSITORY" \
+              --title "Updater feed" \
+              --notes "Auto-managed update manifest (update.json only). Do not edit or delete." \
+              --latest=false
+          fi
+
+      - name: Upload feed to updater release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.tag.outputs.name }}
+        run: |
+          gh release upload updater update.json --repo "$GITHUB_REPOSITORY" --clobber
+          gh release edit updater --repo "$GITHUB_REPOSITORY" \
+            --title "Updater feed" \
+            --latest=false \
+            --notes "Auto-managed update manifest. Do not edit or delete.
+
+          - desktop: platforms[*].url -> $TAG versioned payloads
+          - android: android.url -> $TAG versioned APK asset
+          No payload copies live on this tag; it only carries update.json."
+
+      - name: Verify feed, platform URLs, and android URL are publicly reachable
+        run: |
+          set -euo pipefail
+          sleep 5
+          feed_url="https://github.com/$GITHUB_REPOSITORY/releases/download/updater/update.json"
+          echo "Checking $feed_url"
+          curl -fsSL "$feed_url" -o update-remote.json
+          head -c 400 update-remote.json
+          echo ""
+          python3 -c '
+          import json
+          data = json.load(open("update-remote.json", encoding="utf-8"))
+          for plat, entry in sorted((data.get("platforms") or {}).items()):
+              print(f"PLATFORM {plat} {entry[\"url\"]}")
+          android = (data.get("android") or {}).get("url", "")
+          if android:
+              print(f"ANDROID {android}")
+          ' | while read -r kind label_or_url maybe_url; do
+            if [ "$kind" = "PLATFORM" ]; then
+              echo "Checking $label_or_url -> $maybe_url"
+              curl -fsSI "$maybe_url" >/dev/null
+            elif [ "$kind" = "ANDROID" ]; then
+              echo "Checking android.url $label_or_url"
+              curl -fsSI "$label_or_url" >/dev/null
+            fi
+          done
+          echo "Feed OK"

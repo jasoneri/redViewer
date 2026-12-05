@@ -72,6 +72,8 @@ export type CgsSearchBookInfo = {
   artist: string | null
   source: string | null
   tags: string[]
+  cover_url?: string | null
+  episode_count?: number | null
   // Structured book-type metadata (R4). Mirrors backend BookContext; preferred
   // over filename heuristics for distinguishing doujinshi from manga.
   btype: string | null
@@ -106,6 +108,80 @@ export type CgsConfigDraft = {
   downloaded_handle: string
   proxies_text: string
   sv_path: string
+}
+export type CgsSubscriptionMode = 'broadcaster' | 'subscriber'
+export type CgsSubscriptionBookEntry = {
+  site: string
+  url: string
+  title: string
+  enabled: boolean
+}
+export type CgsSubscriptionFeatureEntry = {
+  site: string
+  kind: string
+  value: string
+  enabled: boolean
+}
+export type CgsSubscriptionShareCard = {
+  posted_at?: string | null
+  discord_channel?: string | null
+  discord_message_id?: string | null
+}
+export type CgsSubscriptionSchedule = {
+  weekdays: string[]
+  time: string
+}
+export type CgsSubscriptionFollowEntry = {
+  bid: string
+  alias: string
+  added_at?: string
+}
+export type CgsSubscriptionConfig = {
+  customname: string
+  mode: CgsSubscriptionMode
+  broadcaster: {
+    publish_bid?: string | null
+    share_card?: CgsSubscriptionShareCard | null
+    books: CgsSubscriptionBookEntry[]
+    features: CgsSubscriptionFeatureEntry[]
+    schedule: CgsSubscriptionSchedule
+  }
+  subscriber: {
+    follows: CgsSubscriptionFollowEntry[]
+    pull_interval_hours: number
+    initial_lookback_days: number
+    auto_download: boolean
+  }
+}
+export type CgsSubscriptionBookCandidate = {
+  site: string
+  url: string
+  title: string
+}
+export type SubscribeSheetView = {
+  open: boolean
+  busy: string
+  error: string
+  sourceBookInfo: CgsSearchBookInfo | null
+  config: CgsSubscriptionConfig | null
+  draft: CgsSubscriptionConfig | null
+  cgsBooks: CgsBook[]
+  searchBusy: boolean
+}
+export type SubscribeSheetActions = {
+  close: () => void
+  refresh: (customname?: string) => Promise<void> | void
+  save: () => Promise<void> | void
+  switchMode: (mode: CgsSubscriptionMode) => Promise<void> | void
+  setDraft: (updater: (draft: CgsSubscriptionConfig) => CgsSubscriptionConfig) => void
+  searchSourceBook: (keyword?: string) => Promise<void> | void
+  addBook: (book: CgsSubscriptionBookCandidate) => Promise<void> | void
+  updateBook: (index: number, patch: Partial<CgsSubscriptionBookEntry>) => Promise<void> | void
+  removeBook: (index: number) => Promise<void> | void
+  publishShareCard: () => Promise<void> | void
+  addFollow: (bid: string, alias: string) => Promise<void> | void
+  updateFollow: (index: number, patch: Partial<CgsSubscriptionFollowEntry>) => Promise<void> | void
+  removeFollow: (index: number) => Promise<void> | void
 }
 export type CgsMcpLlmConfig = {
   base_url: string
@@ -183,6 +259,7 @@ export type CgsMcpChatPayload = {
   prompt: string
   llm: CgsMcpLlmConfig
   preview_mode?: boolean
+  supervisor_mode?: boolean
   session_id?: string
   attach_book_id?: string
   attach_book_ids?: string[]
@@ -310,6 +387,55 @@ export type CgsRunBadge = {
   state?: 'running' | 'finished' | 'failed'
 }
 
+export type RvAgentJobStatus = 'queued_waiting_cgs' | 'running' | 'completed' | 'failed' | 'cancelled' | 'needs_user'
+
+export type RvAgentJobRecoveryHint = {
+  status?: string
+  source?: string
+  reason?: string
+  action?: string
+  summary?: string
+  next_step?: string
+  requires_agent?: boolean
+  parent_task_id?: string
+  redrive_child_task_ids?: string[]
+  [key: string]: unknown
+}
+
+export type RvAgentJobSnapshot = {
+  task_id: string
+  status: RvAgentJobStatus | string
+  created_at?: string
+  updated_at?: string
+  cgs_job_id?: string
+  payload?: Record<string, unknown>
+  progress?: Record<string, unknown> | null
+  monitor_result?: Record<string, unknown> | null
+  final_event?: Record<string, unknown> | null
+  error?: Record<string, unknown> | null
+  retry_count?: number
+  max_retries?: number
+  parent_task_id?: string
+  dlq?: Record<string, unknown> | null
+  recovery_hint?: RvAgentJobRecoveryHint
+  event_count?: number
+}
+
+export type RvAgentJobEvent = {
+  seq?: number
+  timestamp?: string
+  phase?: string
+  status?: string
+  message?: string
+  [key: string]: unknown
+}
+
+export type RvAgentJobDetailState = {
+  events: RvAgentJobEvent[]
+  loading: boolean
+  error: string
+}
+
 export type RvAgentStatusZoneView = {
   hasFinished: boolean
   detailsText: string
@@ -392,6 +518,10 @@ export type RvAgentPanelView = {
   gatePhase: CgsGatePhase
   hidden: boolean
   historyOpen: boolean
+  jobs: RvAgentJobSnapshot[]
+  jobDetails: Record<string, RvAgentJobDetailState>
+  jobsError: string
+  jobsLoading: boolean
   prompt: string
   promptHistory: string[]
   repair: RvAgentRepairState | null
@@ -416,6 +546,11 @@ export type RvAgentPanelActions = {
   dismissRepair: () => void
   endPromptComposition: () => void
   handlePromptKeyDown: (event: ReactKeyboardEvent<HTMLTextAreaElement>) => void
+  cancelJob: (taskId: string) => Promise<void> | void
+  approveRepairPlanJob: (taskId: string) => Promise<void> | void
+  handoffJob: (taskId: string) => Promise<void> | void
+  inspectJob: (taskId: string) => Promise<void> | void
+  refreshJobs: () => Promise<void> | void
   openSuccessTarget: (target: RvAgentSuccessTarget) => Promise<void> | void
   openRepairSettings: () => void
   removeHistoryPrompt: (prompt: string) => void
@@ -463,7 +598,6 @@ export type RvAgentDrawerActions = {
   toggleModelHelp: () => void
   togglePreferenceItem: (text: string, scope?: Partial<CgsMcpPreferenceScope>) => void
 }
-
 
 export type AcquireWorkspaceView = {
   clearDisabled: boolean

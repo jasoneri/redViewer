@@ -212,6 +212,22 @@ export function bookFilterKeywords(book: ShelfBook): string[] {
   return [meta.artist || '', meta.source || '', meta.btype || '', ...meta.tags].filter(Boolean)
 }
 
+/**
+ * Shared shelf-filter predicate for the derived list and the toast count.
+ *
+ * Both call sites must agree on the number of matches: the list renders `filterShelfBooks`,
+ * while the apply/clear toast reports how many books the new query matched. Keeping one
+ * function prevents the toast from drifting from the visible result.
+ */
+export function filterShelfBooks(books: ShelfBook[], query: string, seriesOnly: boolean): ShelfBook[] {
+  const value = query.trim().toLowerCase()
+  return books.filter((book) => {
+    if (seriesOnly && book.kind !== 'series') return false
+    if (!value) return true
+    return searchableBookTokens(book).some((token) => token.toLowerCase().includes(value))
+  })
+}
+
 export function visibleDoujinTags(book: ShelfBook): string[] {
   return ensureMeta(book.meta).tags.slice(0, 3)
 }
@@ -384,6 +400,17 @@ export function cacheLabel(item?: CachedItem): string {
   if (!item) return '缓存'
   if (item.status === 'partial') return `${item.cached_pages}/${item.page_count}`
   return '已缓存'
+}
+
+/**
+ * Whether a chapter still needs downloading.
+ *
+ * A `partial` row counts as *not cached*: since the queue became cancellable, "partial" is a
+ * normal outcome of clearing the queue, not only of a network failure. Treating it as cached made
+ * "缓存全集" skip exactly the chapters the user had just cancelled.
+ */
+export function needsCaching(item?: CachedItem): boolean {
+  return !item || item.status !== 'cached'
 }
 
 export function seriesCacheLabel(book: ShelfBook, cachedById: Map<string, CachedItem>): string {

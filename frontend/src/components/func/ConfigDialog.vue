@@ -1,78 +1,106 @@
 <template>
   <div>
-  <el-dialog v-model="dialogVisible" title="修改配置" width="80vw" top="15vh" @open="onOpen">
-    <el-form label-width="100px">
-      <template v-if="!settingsStore.locks.config_path">
-        <el-alert
-          v-if="!settingsStore.isPathConfigured"
-          title="请配置漫画库路径"
-          description="当前使用的是临时目录，请选择存在书籍的目录保存"
-          type="warning"
-          :closable="false"
-          show-icon
-          style="margin-bottom: 12px"
-        />
-        <!-- 面包屑导航 -->
-        <div v-if="pathSegments.length" class="path-breadcrumb">
+  <FluentDialog
+    v-model:visible="dialogVisible"
+    title="修改配置"
+    subtitle="漫画库与 Kemono 目录"
+    width="min(92vw, 560px)"
+    @open="onOpen"
+  >
+    <template v-if="!settingsStore.locks.config_path">
+      <el-alert
+        v-if="!settingsStore.isPathConfigured"
+        title="请配置漫画库路径"
+        description="当前使用的是临时目录，请选择存在书籍的目录保存"
+        type="warning"
+        :closable="false"
+        show-icon
+      />
+      <!-- 面包屑导航：点任意一级直接跳过去，省去逐层展开 -->
+      <section v-if="pathSegments.length" class="rvfd-group">
+        <h4 class="rvfd-label">当前位置</h4>
+        <div class="rvfd-row rvfd-row--static path-breadcrumb">
           <el-breadcrumb separator="/">
             <el-breadcrumb-item v-for="seg in pathSegments" :key="seg.path">
               <span class="breadcrumb-link" @click="jumpToPath(seg.path)">{{ seg.name }}</span>
             </el-breadcrumb-item>
           </el-breadcrumb>
         </div>
-        <el-form-item label="漫画路径">
-          <el-tree-select
-            v-model="confForm.path"
-            :data="treeData"
-            lazy
-            :load="loadNode"
-            :props="treeProps"
-            check-strictly
-            placeholder="选择目录"
-            clearable
-            style="width: 100%"
-            :render-after-expand="false"
-            :default-expanded-keys="expandedKeys"
-            node-key="value"
-          />
-        </el-form-item>
-        <el-form-item label="Kemono路径">
-          <el-tree-select
-            v-model="confForm.kemono_path"
-            :data="treeData"
-            lazy
-            :load="loadNode"
-            :props="treeProps"
-            check-strictly
-            placeholder="选择目录"
-            clearable
-            style="width: 100%"
-            :render-after-expand="false"
-            :default-expanded-keys="expandedKeys"
-            node-key="value"
-          />
-        </el-form-item>
-      </template>
-      <el-empty v-else description="路径配置已锁定" :image-size="60" />
-    </el-form>
+      </section>
+
+      <section class="rvfd-group">
+        <h4 class="rvfd-label">漫画路径</h4>
+        <el-tree-select
+          v-model="confForm.path"
+          :data="treeData"
+          lazy
+          :load="loadNode"
+          :props="treeProps"
+          check-strictly
+          placeholder="选择目录"
+          clearable
+          style="width: 100%"
+          :render-after-expand="false"
+          :default-expanded-keys="expandedKeys"
+          node-key="value"
+        />
+      </section>
+
+      <section class="rvfd-group">
+        <h4 class="rvfd-label">Kemono 路径</h4>
+        <el-tree-select
+          v-model="confForm.kemono_path"
+          :data="treeData"
+          lazy
+          :load="loadNode"
+          :props="treeProps"
+          check-strictly
+          placeholder="选择目录"
+          clearable
+          style="width: 100%"
+          :render-after-expand="false"
+          :default-expanded-keys="expandedKeys"
+          node-key="value"
+        />
+      </section>
+    </template>
+
+    <el-empty v-else description="路径配置已锁定" :image-size="60" />
+
     <template #footer>
       <el-button
         v-if="!settingsStore.locks.force_rescan"
-        @click="forceRescan" type="warning" plain :loading="rescanLoading"
+        class="rvfd-btn"
+        type="warning"
+        plain
+        :loading="rescanLoading"
+        @click="forceRescan"
       >
         <el-icon><RefreshRight /></el-icon>&nbsp;强制重载
       </el-button>
-      <el-button @click="rootDialogVisible = true" type="info" plain>
-        <el-icon><AdminIcon /></el-icon>&nbsp;超管
-      </el-button>
-      <el-button v-if="!settingsStore.locks.config_path" type="primary" @click="submitConf">提交</el-button>
+      <div class="rvfd-foot-right">
+        <el-button class="rvfd-btn" type="info" plain @click="rootDialogVisible = true">
+          <el-icon><AdminIcon /></el-icon>&nbsp;超管
+        </el-button>
+        <el-button
+          v-if="!settingsStore.locks.config_path"
+          class="rvfd-btn rvfd-btn--primary"
+          type="primary"
+          @click="submitConf"
+        >提交</el-button>
+      </div>
     </template>
-  </el-dialog>
+  </FluentDialog>
 
-  <!-- 管理界面对话框 -->
-  <el-dialog v-model="rootDialogVisible" title="管理中心" width="90vw" style="max-width: 650px;" top="10vh" destroy-on-close>
+  <!-- 管理界面对话框：与配置弹窗共用同一套 qfluent 壳，只放宽宽度 -->
+  <FluentDialog
+    v-model:visible="rootDialogVisible"
+    title="管理中心"
+    subtitle="锁状态 · 后端配置 · CGS 交互"
+    width="min(92vw, 650px)"
+  >
     <RootPanel @close="rootDialogVisible = false" />
-  </el-dialog>
+  </FluentDialog>
   </div>
 </template>
 
@@ -84,6 +112,7 @@ import { Setting, RefreshRight } from '@element-plus/icons-vue'
 import { AdminIcon } from "@/icons"
 import { ElMessage, ElMessageBox, ElLoading } from 'element-plus'
 import RootPanel from '@/root/RootPanel.vue'
+import FluentDialog from '@/components/func/FluentDialog.vue'
 
 const settingsStore = useSettingsStore()
 const rootDialogVisible = ref(false)
@@ -218,14 +247,10 @@ const forceRescan = async () => {
 </script>
 
 <style scoped>
-.path-breadcrumb {
-  margin-bottom: 12px;
-  padding: 8px 12px;
-  background: var(--el-fill-color-light);
-  border-radius: 4px;
-}
+/* 面包屑放在 rvfd-row 卡片里，间距交给 .rvfd-body 的 gap，这里只管交互色 */
 .breadcrumb-link {
   cursor: pointer;
+  transition: color 0.2s;
 }
 .breadcrumb-link:hover {
   color: var(--el-color-primary);

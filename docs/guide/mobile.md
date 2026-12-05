@@ -4,9 +4,20 @@
 手感优化，拥有  rv-desktop 前端部分做得不怎么完善的 cgs-server/mcp 远程功能。
 :::
 
-<HomeDemoVideo src="{{URL_IMG}}/file/rv/1783171021752_app.webm" title="rv mobile demo"></HomeDemoVideo>
+<div class="mobile-demo-pair">
+  <HomeDemoVideo src="{{URL_IMG}}/file/rv/1783171021752_app.webm" title="rv mobile demo" max-width="300px"></HomeDemoVideo>
+  <HomeDemoVideo
+    src="{{URL_IMG}}/file/rv/1794727661950_rv-app-landscape.webm"
+    poster="{{URL_IMG}}/file/rv/1794730522982_landscape-cover.png"
+    title="rv mobile landscape demo"
+    aspect="523 / 265"
+    max-width="470px"
+  ></HomeDemoVideo>
+</div>
 
-以下复述些重点操作或没描述的操作，其他参考 上述视频 和 rv-desktop
+以下复述些重点操作或没描述的操作，其他参考 上述视频 和 rv-desktop  
+
+> [!Tip] 字幕看不清的话可以右键新标签打开视频观看
 
 ### 侧边栏/导航栏，菜单栏
 
@@ -51,3 +62,14 @@
 + `显示悬浮导航`常态激活，点击悬浮球会有快捷导航 返回上一级/上一本/下一本
 + 滚动模式悬浮球左滑右滑能配合设置的幅度条大幅跳跃
 + 阅读页面 **长按图片** 能保存图片到本地图库里
++ 应用为全屏沉浸：系统状态栏全程隐藏（library/detail/阅读器都一样），从屏幕顶部边缘下滑可临时唤出
+
+---
+
+### 运行日志（排查闪退）
+
++ 入口：侧边栏 → 左下角动图 → **自定义设置 → 运行日志**，可查看最近 200 行、分享给其它应用、清空
++ 落盘位置：`/sdcard/Android/data/jsoneri.redviewer.mobile/files/logs/`（连电脑可 `adb pull` 整个目录）
++ 文件分工：`rv.log`（应用侧）、`java.log`（系统回调/生命周期）、`crash-*.txt`（Java 崩溃现场）、`panic.log`（Rust 崩溃）
++ **不会无限增长**：单文件 1 MB、每个日志 5 份、全部日志最多保留 7 天且整目录不超过 8 MB，超了自动删最旧的
++ 出问题反馈时请附上「运行日志 → 分享」导出的那份，比截图有用得多

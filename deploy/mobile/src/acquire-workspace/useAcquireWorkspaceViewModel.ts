@@ -30,10 +30,19 @@ import type {
   CgsGatePhase,
   CgsMcpLlmConfig,
   CgsMcpPreferenceState,
+  RvAgentJobDetailState,
+  RvAgentJobSnapshot,
   RvAgentRepairState,
   RvAgentSuccessTarget,
   RvAgentTimelineItem,
   RvAgentToolTone,
+  SubscribeSheetActions,
+  SubscribeSheetView,
+  CgsSubscriptionBookCandidate,
+  CgsSubscriptionBookEntry,
+  CgsSubscriptionConfig,
+  CgsSubscriptionFollowEntry,
+  CgsSubscriptionMode,
   CgsSearchBookInfo,
   CgsStep,
   CgsSubmitPosition,
@@ -41,7 +50,7 @@ import type {
   DoujinTagPanel,
 } from './acquireTypes'
 
-type View = 'library' | 'downloads' | 'reader' | 'acquire'
+type View = 'library' | 'downloads' | 'reader' | 'acquire' | 'webdav'
 
 type AcquireWorkspaceViewModelDeps = {
   backendUrl: string
@@ -62,7 +71,11 @@ type AcquireWorkspaceViewModelDeps = {
   cgsAttachedBookList: CgsAttachedBook[]
   rvAgentExpandedToolId: string | null
   rvAgentHistoryOpen: boolean
+  rvAgentJobDetails: Record<string, RvAgentJobDetailState>
   rvAgentLibrarySyncing: boolean
+  rvAgentJobs: RvAgentJobSnapshot[]
+  rvAgentJobsError: string
+  rvAgentJobsLoading: boolean
   cgsMcpLlmDraft: CgsMcpLlmConfig
   rvAgentModelHelpOpen: boolean
   rvAgentPreferenceOpen: boolean
@@ -81,6 +94,12 @@ type AcquireWorkspaceViewModelDeps = {
   cgsSubmitStatusInfoText: string
   cgsSubmitPosition: CgsSubmitPosition
   cgsWorkspaceMode: CgsWorkspaceMode | null
+  subscribeBookInfo: CgsSearchBookInfo | null
+  subscribeSheetOpen: boolean
+  subscriptionBusy: string
+  subscriptionConfig: CgsSubscriptionConfig | null
+  subscriptionDraft: CgsSubscriptionConfig | null
+  subscriptionError: string
   doujinTagPanel: DoujinTagPanel | null
   episodeLoadByBook: Record<string, CgsEpisodeLoadState>
   episodesByBook: Record<string, CgsBookEpisode[]>
@@ -105,13 +124,30 @@ type AcquireWorkspaceViewModelDeps = {
   completeCgsGateFlight: () => void
   finishCgsSubmitDrag: AcquireWorkspaceProps['acquireActions']['finishSubmitDrag']
   handleRvAgentPromptKeyDown: AcquireWorkspaceProps['rvAgentActions']['handlePromptKeyDown']
+  approveRvAgentRepairPlanJob: (taskId: string) => Promise<void> | void
+  handoffRvAgentJob: (taskId: string) => Promise<void> | void
+  inspectRvAgentJob: (taskId: string) => Promise<void> | void
   moveCgsSubmitDrag: AcquireWorkspaceProps['acquireActions']['moveSubmitDrag']
   openCgsSubmitStatusInfo: () => void
+  cancelRvAgentJob: (taskId: string) => Promise<void> | void
   openCgsTagPanel: (bookId: string, bookTitle: string, tags: string[]) => void
   openSuccessTarget: (target: RvAgentSuccessTarget) => Promise<void> | void
   openChapterPanel: (bookKey: string) => void
   removeRvAgentHistoryPrompt: (prompt: string) => void
   repairCgsMissingPages: () => Promise<void> | void
+  refreshRvAgentJobs: () => Promise<void> | void
+  addSubscriptionBook: (book: CgsSubscriptionBookCandidate) => Promise<void> | void
+  addSubscriptionFollow: (bid: string, alias: string) => Promise<void> | void
+  closeSubscribeSheet: () => void
+  loadSubscriptionConfig: (customname?: string) => Promise<CgsSubscriptionConfig | null> | Promise<void> | void
+  publishSubscriptionShareCard: () => Promise<void> | void
+  removeSubscriptionBook: (index: number) => Promise<void> | void
+  removeSubscriptionFollow: (index: number) => Promise<void> | void
+  saveSubscriptionConfig: () => Promise<void> | void
+  searchSubscriptionSourceBook: (keyword?: string) => Promise<void> | void
+  switchSubscriptionMode: (mode: CgsSubscriptionMode) => Promise<void> | void
+  updateSubscriptionBook: (index: number, patch: Partial<CgsSubscriptionBookEntry>) => Promise<void> | void
+  updateSubscriptionFollow: (index: number, patch: Partial<CgsSubscriptionFollowEntry>) => Promise<void> | void
   retryBookEpisodes: (bookKey: string) => Promise<void> | void
   runCgsGateLoad: (mode: CgsWorkspaceMode) => Promise<void> | void
   saveRvAgentLlmConfig: () => void
@@ -141,6 +177,7 @@ type AcquireWorkspaceViewModelDeps = {
   setRvAgentPreferenceOpen: Dispatch<SetStateAction<boolean>>
   setRvAgentPreferenceState: Dispatch<SetStateAction<CgsMcpPreferenceState>>
   setRvAgentPrompt: Dispatch<SetStateAction<string>>
+  setSubscriptionDraft: Dispatch<SetStateAction<CgsSubscriptionConfig | null>>
   setCgsSearchBookInfo: Dispatch<SetStateAction<CgsSearchBookInfo | null>>
   setKeyword: Dispatch<SetStateAction<string>>
   setSelectedKeys: Dispatch<SetStateAction<string[]>>
@@ -280,6 +317,31 @@ export function useAcquireWorkspaceViewModel(deps: AcquireWorkspaceViewModelDeps
     ...(rvAgentRunProgress?.finishedBadges || []),
   ])
   const rvAgentStatusDetails = deps.cgsSubmitStatusInfoText || (deps.cgsStatus ? `status: ${cgsStatusKey}` : 'status: 未提交')
+  const subscribeSheetView: SubscribeSheetView = {
+    open: deps.subscribeSheetOpen,
+    busy: deps.subscriptionBusy,
+    error: deps.subscriptionError,
+    sourceBookInfo: deps.subscribeBookInfo,
+    config: deps.subscriptionConfig,
+    draft: deps.subscriptionDraft,
+    cgsBooks: deps.cgsBooks,
+    searchBusy: deps.busy === 'cgs-search',
+  }
+  const subscribeSheetActions: SubscribeSheetActions = {
+    close: deps.closeSubscribeSheet,
+    refresh: (customname?: string) => { void deps.loadSubscriptionConfig(customname) },
+    save: deps.saveSubscriptionConfig,
+    switchMode: deps.switchSubscriptionMode,
+    setDraft: (updater) => deps.setSubscriptionDraft((draft) => (draft ? updater(draft) : draft)),
+    searchSourceBook: deps.searchSubscriptionSourceBook,
+    addBook: deps.addSubscriptionBook,
+    updateBook: deps.updateSubscriptionBook,
+    removeBook: deps.removeSubscriptionBook,
+    publishShareCard: deps.publishSubscriptionShareCard,
+    addFollow: deps.addSubscriptionFollow,
+    updateFollow: deps.updateSubscriptionFollow,
+    removeFollow: deps.removeSubscriptionFollow,
+  }
 
   const cgsMcpToolTones = useMemo(() => {
     const tones = new Map<string, RvAgentToolTone>()
@@ -400,6 +462,10 @@ export function useAcquireWorkspaceViewModel(deps: AcquireWorkspaceViewModelDeps
       gatePhase: deps.cgsGatePhase,
       hidden: mcpContentHidden,
       historyOpen: deps.rvAgentHistoryOpen,
+      jobDetails: deps.rvAgentJobDetails,
+      jobs: deps.rvAgentJobs,
+      jobsError: deps.rvAgentJobsError,
+      jobsLoading: deps.rvAgentJobsLoading,
       prompt: deps.rvAgentPrompt,
       promptHistory: deps.rvAgentPromptHistory,
       repair: deps.rvAgentRepair,
@@ -426,8 +492,13 @@ export function useAcquireWorkspaceViewModel(deps: AcquireWorkspaceViewModelDeps
       dismissRepair: deps.dismissRvAgentRepair,
       endPromptComposition: () => { deps.rvAgentComposerRef.current = false },
       handlePromptKeyDown: deps.handleRvAgentPromptKeyDown,
+      approveRepairPlanJob: deps.approveRvAgentRepairPlanJob,
+      cancelJob: deps.cancelRvAgentJob,
+      handoffJob: deps.handoffRvAgentJob,
+      inspectJob: deps.inspectRvAgentJob,
       openSuccessTarget: deps.openSuccessTarget,
       openRepairSettings: deps.openRvAgentLlmConfig,
+      refreshJobs: deps.refreshRvAgentJobs,
       removeHistoryPrompt: deps.removeRvAgentHistoryPrompt,
       retryRepair: deps.retryRvAgentRepair,
       runGateLoad: deps.runCgsGateLoad,
@@ -442,6 +513,8 @@ export function useAcquireWorkspaceViewModel(deps: AcquireWorkspaceViewModelDeps
         deps.setRvAgentHistoryOpen(false)
       },
     },
+    subscribeSheetView,
+    subscribeSheetActions,
     acquireActions: {
       clearSelection: deps.clearSelection,
       completeGateFlight: deps.completeCgsGateFlight,

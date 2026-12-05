@@ -5,6 +5,11 @@
                      :handle-filter="handleFilter" :keywords_list="keywords_list" @send_sort="sv_sort"/>
       </el-header>
       <el-main>
+        <PageBreadcrumb :items="breadcrumbItems">
+          <template #leading>
+            <NavMenuButton />
+          </template>
+        </PageBreadcrumb>
         <el-scrollbar>
           <div class="demo-pagination-block">
             <el-pagination
@@ -52,6 +57,8 @@
     import topBottom from '@/components/topBottom.vue'
     import TopBtnGroup from '@/components/TopBtnGroup.vue'
     import bookHandleBtn from '@/components/bookHandleBtn.vue'
+    import PageBreadcrumb from '@/components/PageBreadcrumb.vue'
+    import NavMenuButton from '@/components/NavMenuButton.vue'
     import {useRoute} from "vue-router";
     import { Filter } from '@element-plus/icons-vue';
 
@@ -59,6 +66,13 @@
     const u_s = route.query.u_s
     const filterKeyword = ref('');
     const keywords_list = ref([]);
+
+    // 信息架构（menu-ia-audit.md P1-1）
+    const breadcrumbItems = computed(() => [
+      { label: '书库', to: { path: '/' } },
+      { label: 'Kemono', to: { path: '/kemono' } },
+      { label: u_s || '作品列表' },
+    ])
 
     // 添加过滤方法
     const applyFilter = (data) => {

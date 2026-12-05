@@ -1,11 +1,12 @@
-import { Filter, X } from 'lucide-react'
-import type { PointerEventHandler, ReactNode, RefObject } from 'react'
+import { Filter, RefreshCw, X } from 'lucide-react'
+import type { CSSProperties, PointerEventHandler, ReactNode, RefObject } from 'react'
 import { ShelfPager, type CoverOverlayTag } from '../shared/Cover'
 import type { ConnectionState, LibraryMeta, Progress, ShelfBook } from '../mobileStore'
 import { BookTile } from './BookTile'
 import { EdgeTools, type EdgeAction } from './EdgeTools'
 import { MultiCheckFloat } from './MultiCheckFloat'
 import { ShelfToolPanel } from './ShelfToolPanel'
+import { usePullToRefresh } from './usePullToRefresh'
 import type { MultiCheckBatchAction } from './libraryCore'
 
 type ShelfSource = 'library' | 'downloads'
@@ -33,6 +34,7 @@ export type ShelfWorkspaceView = {
   edgeVisiblePercent: number
   edgeEffectSrc: string
   edgeEffectDuration: number
+  filterActive: boolean
   filterBoardKeywords: string[]
   filterDraft: string
   filteredTotal: number
@@ -84,8 +86,9 @@ export type ShelfWorkspaceActions = {
   openEdgeMenu: () => void
   closeEdgeMenu: () => void
   openShelfBook: (book: ShelfBook, source: ShelfSource) => void
+  pullRefresh: () => void | Promise<unknown>
   removeCachedBook: (book: ShelfBook) => MaybePromise
-  runEdgeAction: (action: EdgeAction) => void
+  runEdgeAction: (action: EdgeAction) => void | Promise<unknown>
   selectDoujinTag: (tag: string) => void
   selectFilterKeyword: (keyword: string) => void
   setFilterDraft: (value: string) => void
@@ -176,9 +179,26 @@ export function LibraryWorkspace({
   doujinTagLinkButtonRef,
 }: LibraryWorkspaceProps) {
   const workspaceClassName = `${shelfView.activeSourceIsOffline ? 'downloads-workspace' : 'library-workspace'} ${shelfView.workspaceEmpty ? 'is-empty' : ''}`
+  // 下拉手势在刷新前先清筛选，刷新回来后就是完整书架；busy === 'library' 时忽略手势。
+  const pull = usePullToRefresh({
+    blocked: shelfView.busy === 'library',
+    onRefresh: () => shelfActions.pullRefresh(),
+  })
 
   return (
     <section className={workspaceClassName}>
+      {/* 只跟手到松手为止：busy === 'library' 的空态已经负责「正在加载书架」，
+          这里再显示刷新中提示会重复同一个状态，且空态会把提示条推到页面中间。 */}
+      {(pull.phase === 'pulling' || pull.phase === 'ready') && (
+        <div
+          className={`pull-refresh is-${pull.phase}`}
+          style={{ '--pull-distance': `${Math.round(pull.distance)}px` } as CSSProperties}
+          role="status"
+        >
+          <RefreshCw size={14} />
+          <span>{pull.phase === 'ready' ? '释放刷新' : '下拉刷新'}</span>
+        </div>
+      )}
       {shelfView.workspaceEmpty}
 
       {!shelfView.workspaceEmpty && (
@@ -230,6 +250,7 @@ export function LibraryWorkspace({
         busy={shelfView.busy}
         comicMode={shelfView.comicMode}
         deleteHardMode={shelfView.deleteHardMode}
+        filterActive={shelfView.filterActive}
         showDoujinAction={!shelfView.activeSourceIsOffline}
         showMultiCheckAction={shelfView.supportsMultiCheck}
         multiCheckActive={shelfView.multiCheckMode}

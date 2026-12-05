@@ -10,6 +10,8 @@ const props = withDefaults(defineProps<{
   muted?: boolean
   loop?: boolean
   controls?: boolean
+  aspect?: string
+  maxWidth?: string
 }>(), {
   poster: '{{URL_IMG}}/file/rv/1783000491990_app_cover.png',
   triggerMargin: '200px',
@@ -17,6 +19,8 @@ const props = withDefaults(defineProps<{
   muted: true,
   loop: true,
   controls: false,
+  aspect: '960 / 1850',
+  maxWidth: '400px',
 })
 
 const videoRef = ref<HTMLVideoElement | null>(null)
@@ -66,6 +70,7 @@ onUnmounted(() => {
     v-else
     ref="videoRef"
     class="home-demo-video"
+    :style="{ '--demo-aspect': aspect, '--demo-max-width': maxWidth }"
     :poster="poster"
     :aria-label="title"
     preload="none"
@@ -80,8 +85,8 @@ onUnmounted(() => {
 
 <style scoped>
 .home-demo-video {
-  width: min(100%, 400px);
-  aspect-ratio: 960 / 1850;
+  width: min(100%, var(--demo-max-width, 400px));
+  aspect-ratio: var(--demo-aspect, 960 / 1850);
   height: auto;
   display: block;
   margin: 0 auto;

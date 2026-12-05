@@ -10,7 +10,10 @@ import type {
   CgsGatePhase,
   CgsMcpLlmConfig,
   CgsMcpPreferenceState,
+  CgsSubscriptionConfig,
+  RvAgentJobDetailState,
   RvAgentRepairState,
+  RvAgentJobSnapshot,
   RvAgentTimelineItem,
   CgsModeSwap,
   CgsRunBadge,
@@ -31,12 +34,12 @@ import type {
   ReaderSettings,
 } from '../reader-workspace/readerCore'
 import { loadReaderFloatingControlPosition, loadReaderSettings } from '../reader-workspace/readerCore'
+import type { ImgType } from '../reader-workspace/spreadPages'
 import {
   APP_VERSION_FALLBACK,
   DEFAULT_BACKEND,
   EMPTY_SKIN_ASSETS,
   readStoredAuthorAvatar,
-  readStoredSkinAssets,
   type SkinAssets,
 } from './appMeta'
 import { getSelectedSkinId } from './customSettingsStorage'
@@ -49,7 +52,7 @@ import {
   type FilesystemSegment,
 } from './useAppShellController'
 
-export type View = 'library' | 'downloads' | 'reader' | 'acquire'
+export type View = 'library' | 'downloads' | 'reader' | 'acquire' | 'webdav'
 export type ShelfSource = 'library' | 'downloads'
 export type DoujinTagPanel = {
   bookId: string
@@ -89,6 +92,11 @@ export function useAppState() {
   const [readerFit, setReaderFit] = useState<ReaderFit>('contain')
   const [readerChromeVisible, setReaderChromeVisible] = useState(true)
   const [readerSettingsOpen, setReaderSettingsOpen] = useState(false)
+  // R4 懒探测：按图索引稀疏存储的宽高比分类；缺省位一律按 'normal' 消费（见 readerSpreadCore.resolveImgTypePatch）。
+  // 这里只持有状态，不挂任何副作用——重置由 useReaderRuntime 在换书/换章时执行。
+  const [readerImgTypes, setReaderImgTypes] = useState<ImgType[]>([])
+  // R1：方向锁定被系统忽略/命令失败时的可见降级文案（null = 无降级）。
+  const [readerOrientationNotice, setReaderOrientationNotice] = useState<string | null>(null)
   const [readerScrollTop, setReaderScrollTop] = useState(0)
   const [readerMaxScrollTop, setReaderMaxScrollTop] = useState(0)
   const [readerLoadedImages, setReaderLoadedImages] = useState(0)
@@ -98,7 +106,6 @@ export function useAppState() {
   const [readerScrollRenderNonce, setReaderScrollRenderNonce] = useState(0)
   const [readerFloatingControlPosition, setReaderFloatingControlPosition] = useState<ReaderFloatingControlPosition>(() => loadReaderFloatingControlPosition())
   const [busy, setBusy] = useState('')
-  const [cacheProgress, setCacheProgress] = useState<Record<string, string>>({})
   const [episodePageCounts, setEpisodePageCounts] = useState<Record<string, number>>({})
   const [progressByKey, setProgressByKey] = useState<ProgressMap>({})
   const [query, setQuery] = useState('')
@@ -146,6 +153,12 @@ export function useAppState() {
   const [cgsConfig, setCgsConfig] = useState<CgsConfig | null>(null)
   const [cgsConfigDraft, setCgsConfigDraft] = useState<CgsConfigDraft>({ downloaded_handle: '-', proxies_text: '', sv_path: '' })
   const [cgsConfigBusy, setCgsConfigBusy] = useState('')
+  const [subscribeSheetOpen, setSubscribeSheetOpen] = useState(false)
+  const [subscribeBookInfo, setSubscribeBookInfo] = useState<CgsSearchBookInfo | null>(null)
+  const [subscriptionConfig, setSubscriptionConfig] = useState<CgsSubscriptionConfig | null>(null)
+  const [subscriptionDraft, setSubscriptionDraft] = useState<CgsSubscriptionConfig | null>(null)
+  const [subscriptionBusy, setSubscriptionBusy] = useState('')
+  const [subscriptionError, setSubscriptionError] = useState('')
   const [cgsConnection, setCgsConnection] = useState<CgsConnectionState>('unknown')
   const [cgsWorkspaceMode, setCgsWorkspaceMode] = useState<CgsWorkspaceMode | null>(null)
   const [cgsGatePhase, setCgsGatePhase] = useState<CgsGatePhase>('idle')
@@ -167,16 +180,24 @@ export function useAppState() {
   const [rvAgentPreferenceState, setRvAgentPreferenceState] = useState<CgsMcpPreferenceState>(loadCgsMcpPreferenceState)
   const [rvAgentExpandedToolId, setRvAgentExpandedToolId] = useState<string | null>(null)
   const [rvAgentTimeline, setRvAgentTimeline] = useState<RvAgentTimelineItem[]>([])
+  const [rvAgentJobs, setRvAgentJobs] = useState<RvAgentJobSnapshot[]>([])
+  const [rvAgentJobDetails, setRvAgentJobDetails] = useState<Record<string, RvAgentJobDetailState>>({})
+  const [rvAgentJobsLoading, setRvAgentJobsLoading] = useState(false)
+  const [rvAgentJobsError, setRvAgentJobsError] = useState('')
   const [rvAgentRunning, setRvAgentRunning] = useState(false)
   const [rvAgentLibrarySyncing, setRvAgentLibrarySyncing] = useState(false)
   const [rvAgentRepair, setRvAgentRepair] = useState<RvAgentRepairState | null>(null)
   const [appVersion, setAppVersion] = useState(APP_VERSION_FALLBACK)
-  const [authorAvatarSrc, setAuthorAvatarSrc] = useState(readStoredAuthorAvatar)
+  // The avatar is a cached remote image held in IndexedDB, which cannot be read
+  // synchronously during the first render; `useAppWorkspaceLifecycle` hydrates it.
+  const [authorAvatarSrc, setAuthorAvatarSrc] = useState('')
   const [selectedSkin, setSelectedSkin] = useState(() => getSelectedSkinId())
   const [customSettingsModalOpen, setCustomSettingsModalOpen] = useState(false)
   const [settingsBottomClickCount, setSettingsBottomClickCount] = useState(0)
   const [settingsBottomClickTimer, setSettingsBottomClickTimer] = useState<number | null>(null)
-  const [skinAssets, setSkinAssets] = useState<SkinAssets>(() => readStoredSkinAssets(getSelectedSkinId()) || EMPTY_SKIN_ASSETS)
+  // Skin bytes live in IndexedDB, which cannot be read synchronously during the first
+  // render; `useAppWorkspaceLifecycle` hydrates this from cache before any network attempt.
+  const [skinAssets, setSkinAssets] = useState<SkinAssets>(EMPTY_SKIN_ASSETS)
   const [cacheSummaryText, setCacheSummaryText] = useState('--')
   const [cacheSummaryHint, setCacheSummaryHint] = useState('离线缓存占用')
   const [storageBusy, setStorageBusy] = useState('')
@@ -212,11 +233,12 @@ export function useAppState() {
 
   return {
     activeItem, activeToolPanel, appVersion, authorAvatarSrc, autoOpenConsumed, autoScrollFrameRef, autoScrollIntervalRef, autoScrollingRef,
-    backendDraft, backendInputRef, backendUrl, backendUrlHistory, busy, cached, cacheProgress, cacheSummaryHint, cacheSummaryText,
+    backendDraft, backendInputRef, backendUrl, backendUrlHistory, busy, cached, cacheSummaryHint, cacheSummaryText,
     cgsBooks, cgsConfig, cgsConfigBusy, cgsConfigDraft, cgsConnection, cgsGateFlight, cgsGateLoadingMode, cgsGatePhase, cgsHeadGateFlight,
+    subscribeBookInfo, subscribeSheetOpen, subscriptionBusy, subscriptionConfig, subscriptionDraft, subscriptionError,
     chapterPanelBookKey, customSettingsModalOpen, episodeLoadByBook, episodesByBook,
     cgsManualGateRef, rvAgentAbortRef, rvAgentComposerRef, rvAgentExpandedToolId, rvAgentFailedRef, rvAgentGateRef, rvAgentHistoryOpen,
-    cgsAttachedBook, cgsAttachedBookList, rvAgentLibrarySyncing, cgsMcpLlmConfig, cgsMcpLlmDraft, rvAgentModelHelpOpen, rvAgentPreferenceOpen, rvAgentPreferenceState, rvAgentPrompt, rvAgentPromptHistory, rvAgentRunning, rvAgentScrollRef,
+    cgsAttachedBook, cgsAttachedBookList, rvAgentJobDetails, rvAgentJobs, rvAgentJobsError, rvAgentJobsLoading, rvAgentLibrarySyncing, cgsMcpLlmConfig, cgsMcpLlmDraft, rvAgentModelHelpOpen, rvAgentPreferenceOpen, rvAgentPreferenceState, rvAgentPrompt, rvAgentPromptHistory, rvAgentRunning, rvAgentScrollRef,
     cgsPendingAttachBookId,
     cgsCurrentPage, cgsSubmitStatusInfoOpen, cgsSubmitStatusInfoText, rvAgentLastRunRef, rvAgentLastSubmitBadgesRef, rvAgentRepair, rvAgentSubmittedRef, rvAgentTimeline, cgsModeSwap, cgsSearchBookInfo, cgsSessionId, cgsStatus, cgsStatusDotRef, cgsStatusHeadRef,
     cgsSubmitDragRef, cgsSubmitPosition, cgsWorkspaceMode, comicConfig, comicPathDraft, connection, deleteHardMode, deviceId,
@@ -224,21 +246,22 @@ export function useAppState() {
     filesystemBusy, filesystemExpandedKeys, filesystemTree, filterDraft, keyword, libraryPage, multiCheckFloatPosition, multiCheckedIds, multiCheckMode, offlineCoverUrls, offlineCoverUrlsRef,
     openOpsId, pageIndex, pageTouchStartRef, pageTouchSuppressClickRef, pathBusy, pathSegments, pendingReaderProgressRef,
     progressByKey, query, readerAutoScrolling, readerChromeVisible, readerFit, readerFloatingControlPosition,
-    readerInitialRestorePendingRef, readerLoadedImages, readerMaxScrollTop, readerMode, readerPageFlip,
+    readerImgTypes, readerInitialRestorePendingRef, readerLoadedImages, readerMaxScrollTop, readerMode, readerOrientationNotice, readerPageFlip,
     readerPageFlipActiveRef, readerPageFlipKeyRef, readerPageJumpOpen, readerPages, readerProgrammaticScrollRef, readerReturnView,
     readerScrollRenderNonce, readerScrollTop, readerSettings, readerSettingsOpen, readerShelfSource, readerUserScrolledRef,
     restoredScrollRef, rootSecretAuthorized, rootSecretConfigured, rootSecretDraft, rootSecretHelpOpen, scrollProgressTimerRef, scrollReaderRef, selectedBook,
     selectedEpisodeKeysByBook, selectedKeys, selectedShelfSource, selectedSite, selectedSkin, seriesOnly, setActiveItem, setActiveToolPanel, setAppVersion, setAuthorAvatarSrc,
-    setAutoOpenConsumed, setBackendDraft, setBackendUrl, setBackendUrlHistory, setBusy, setCached, setCacheProgress, setCacheSummaryHint,
+    setAutoOpenConsumed, setBackendDraft, setBackendUrl, setBackendUrlHistory, setBusy, setCached, setCacheSummaryHint,
     setCacheSummaryText, setCgsBooks, setCgsConfig, setCgsConfigBusy, setCgsConfigDraft, setCgsConnection, setCgsGateFlight,
+    setSubscribeBookInfo, setSubscribeSheetOpen, setSubscriptionBusy, setSubscriptionConfig, setSubscriptionDraft, setSubscriptionError,
     setCgsAttachedBook, setCgsAttachedBookList, setCgsGateLoadingMode, setCgsGatePhase, setCgsHeadGateFlight, setRvAgentExpandedToolId, setRvAgentHistoryOpen, setCgsMcpLlmConfig,
-    setRvAgentLibrarySyncing, setCgsMcpLlmDraft, setRvAgentModelHelpOpen, setRvAgentPreferenceOpen, setRvAgentPreferenceState, setRvAgentPrompt, setRvAgentPromptHistory, setRvAgentRepair, setRvAgentRunning, setRvAgentTimeline,
+    setRvAgentJobDetails, setRvAgentJobs, setRvAgentJobsError, setRvAgentJobsLoading, setRvAgentLibrarySyncing, setCgsMcpLlmDraft, setRvAgentModelHelpOpen, setRvAgentPreferenceOpen, setRvAgentPreferenceState, setRvAgentPrompt, setRvAgentPromptHistory, setRvAgentRepair, setRvAgentRunning, setRvAgentTimeline,
     setChapterPanelBookKey, setCgsCurrentPage, setCgsPendingAttachBookId, setCgsSubmitStatusInfoOpen, setCgsSubmitStatusInfoText, setCgsModeSwap, setCgsSearchBookInfo, setCgsSessionId, setCgsStatus, setCgsSubmitPosition, setCgsWorkspaceMode, setComicConfig,
     setComicPathDraft, setConnection, setCustomSettingsModalOpen, setDeleteHardMode, setDoujinTagPanel, setDrawerOpen, setEpisodePage,
     setEpisodeLoadByBook, setEpisodePageCounts, setEpisodesByBook, setFilesystemBusy, setFilesystemExpandedKeys, setFilesystemTree, setFilterDraft, setKeyword, setLibraryPage,
     setMultiCheckFloatPosition, setMultiCheckedIds, setMultiCheckMode, setOfflineCoverUrls, setOpenOpsId, setPageIndex, setPathBusy, setPathSegments, setProgressByKey, setQuery, setReaderAutoScrolling,
-    setReaderChromeVisible, setReaderFit, setReaderFloatingControlPosition, setReaderLoadedImages,
-    setReaderMaxScrollTop, setReaderMode, setReaderPageFlip, setReaderPageJumpOpen, setReaderPages, setReaderReturnView,
+    setReaderChromeVisible, setReaderFit, setReaderFloatingControlPosition, setReaderImgTypes, setReaderLoadedImages,
+    setReaderMaxScrollTop, setReaderMode, setReaderOrientationNotice, setReaderPageFlip, setReaderPageJumpOpen, setReaderPages, setReaderReturnView,
     setReaderScrollTop, setReaderSettings, setReaderSettingsOpen, setReaderShelfSource, setRootSecretAuthorized, setRootSecretConfigured, setRootSecretDraft,
     setRootSecretHelpOpen, setSelectedBook, setSelectedEpisodeKeysByBook, setSelectedKeys, setSelectedShelfSource, setSelectedSite, setSelectedSkin, setSeriesOnly, setSettingsBottomClickCount, setSettingsBottomClickTimer, setShelf, setSites,
     setSkinAssets, setSort, setStatusInfo, setStorageBusy, setToolMenuOpen, setView, settingsBottomClickCount, settingsBottomClickTimer, shelf, sites, skinAssets, sort, statusInfo, storageBusy, toolMenuOpen, view,

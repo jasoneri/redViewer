@@ -15,20 +15,21 @@ on:
       target:
         description: 'Non-Windows Rust target triple'
         required: true
-        default: x86_64-apple-darwin
+        default: aarch64-apple-darwin
         type: choice
         options:
-          - x86_64-apple-darwin
           - aarch64-apple-darwin
+          - x86_64-apple-darwin
           - x86_64-unknown-linux-gnu
       runner:
         description: 'Runner label. Keep runner OS/architecture aligned with target.'
         required: true
-        default: macos-15-intel
+        default: macos-latest
         type: choice
         options:
-          - macos-15-intel
           - macos-latest
+          - macos-26
+          - macos-26-intel
           - ubuntu-22.04
       upload_to_release:
         description: 'Attach generated assets to the existing GitHub Release.'
@@ -76,17 +77,20 @@ jobs:
             x86_64-apple-darwin)
               expected_os="Darwin"
               expected_arch="x86_64"
-              expected_runner="macos-15-intel"
+              expected_runner="macos-26-intel"
+              alternate_runner=""
               ;;
             aarch64-apple-darwin)
               expected_os="Darwin"
               expected_arch="arm64"
               expected_runner="macos-latest"
+              alternate_runner="macos-26"
               ;;
             x86_64-unknown-linux-gnu)
               expected_os="Linux"
               expected_arch="x86_64"
               expected_runner="ubuntu-22.04"
+              alternate_runner=""
               ;;
             *)
               echo "::error::Unsupported optional target triple: ${TARGET_TRIPLE}"
@@ -100,7 +104,7 @@ jobs:
             exit 1
           fi
 
-          if [ "${RUNNER_LABEL}" != "${expected_runner}" ]; then
+          if [ "${RUNNER_LABEL}" != "${expected_runner}" ] && [ "${RUNNER_LABEL}" != "${alternate_runner}" ]; then
             echo "::error::Runner label ${RUNNER_LABEL} does not match target ${TARGET_TRIPLE}."
             echo "::error::Use ${expected_runner} for ${TARGET_TRIPLE}."
             exit 1
@@ -149,6 +153,9 @@ jobs:
 
       - name: Build optional desktop bundle
         shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           chmod +x deploy/scripts/build-desktop.sh
           ./deploy/scripts/build-desktop.sh --cross-target ${{ inputs.target }}
@@ -161,8 +168,18 @@ jobs:
           path: |
             __temp/tauri_dist/release/bundle/dmg/*.dmg
             __temp/tauri_dist/${{ inputs.target }}/release/bundle/dmg/*.dmg
+            __temp/tauri_dist/release/bundle/macos/*.app.tar.gz
+            __temp/tauri_dist/release/bundle/macos/*.app.tar.gz.sig
+            __temp/tauri_dist/${{ inputs.target }}/release/bundle/macos/*.app.tar.gz
+            __temp/tauri_dist/${{ inputs.target }}/release/bundle/macos/*.app.tar.gz.sig
             __temp/tauri_dist/release/bundle/appimage/*.AppImage
+            __temp/tauri_dist/release/bundle/appimage/*.AppImage.sig
+            __temp/tauri_dist/release/bundle/appimage/*.AppImage.tar.gz
+            __temp/tauri_dist/release/bundle/appimage/*.AppImage.tar.gz.sig
             __temp/tauri_dist/${{ inputs.target }}/release/bundle/appimage/*.AppImage
+            __temp/tauri_dist/${{ inputs.target }}/release/bundle/appimage/*.AppImage.sig
+            __temp/tauri_dist/${{ inputs.target }}/release/bundle/appimage/*.AppImage.tar.gz
+            __temp/tauri_dist/${{ inputs.target }}/release/bundle/appimage/*.AppImage.tar.gz.sig
             __temp/tauri_dist/release/bundle/deb/*.deb
             __temp/tauri_dist/${{ inputs.target }}/release/bundle/deb/*.deb
 
@@ -178,8 +195,18 @@ jobs:
           release_assets=(
             "__temp/tauri_dist/release/bundle/dmg/"*.dmg
             "__temp/tauri_dist/${TARGET_TRIPLE}/release/bundle/dmg/"*.dmg
+            "__temp/tauri_dist/release/bundle/macos/"*.app.tar.gz
+            "__temp/tauri_dist/release/bundle/macos/"*.app.tar.gz.sig
+            "__temp/tauri_dist/${TARGET_TRIPLE}/release/bundle/macos/"*.app.tar.gz
+            "__temp/tauri_dist/${TARGET_TRIPLE}/release/bundle/macos/"*.app.tar.gz.sig
             "__temp/tauri_dist/release/bundle/appimage/"*.AppImage
+            "__temp/tauri_dist/release/bundle/appimage/"*.AppImage.sig
+            "__temp/tauri_dist/release/bundle/appimage/"*.AppImage.tar.gz
+            "__temp/tauri_dist/release/bundle/appimage/"*.AppImage.tar.gz.sig
             "__temp/tauri_dist/${TARGET_TRIPLE}/release/bundle/appimage/"*.AppImage
+            "__temp/tauri_dist/${TARGET_TRIPLE}/release/bundle/appimage/"*.AppImage.sig
+            "__temp/tauri_dist/${TARGET_TRIPLE}/release/bundle/appimage/"*.AppImage.tar.gz
+            "__temp/tauri_dist/${TARGET_TRIPLE}/release/bundle/appimage/"*.AppImage.tar.gz.sig
             "__temp/tauri_dist/release/bundle/deb/"*.deb
             "__temp/tauri_dist/${TARGET_TRIPLE}/release/bundle/deb/"*.deb
           )
@@ -191,3 +218,5 @@ jobs:
 
           gh release view "${RELEASE_TAG}" >/dev/null
           gh release upload "${RELEASE_TAG}" "${release_assets[@]}" --clobber
+
+

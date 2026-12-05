@@ -4,13 +4,13 @@ import {
   bookFilterKeywords,
   buildLibraryMetaLookup,
   buildOfflineShelf,
-  searchableBookTokens,
+  filterShelfBooks,
   sortShelfBooks,
   type ProgressMap,
   type SortMode,
 } from './libraryCore'
 
-type View = 'library' | 'downloads' | 'reader' | 'acquire'
+type View = 'library' | 'downloads' | 'reader' | 'acquire' | 'webdav'
 type ShelfSource = 'library' | 'downloads'
 
 type ShelfDerivedStateDeps = {
@@ -48,18 +48,18 @@ export function useShelfDerivedState(deps: ShelfDerivedStateDeps) {
   const sortedOfflineShelf = useMemo(() => sortShelfBooks(offlineShelf, deps.sort), [offlineShelf, deps.sort])
   const sortedActiveShelf = useMemo(() => sortShelfBooks(activeShelf, deps.sort), [activeShelf, deps.sort])
   
-  const applyFilter = (sortedShelf: ShelfBook[]) => {
-    const value = deps.query.trim().toLowerCase()
-    return sortedShelf.filter((book) => {
-      if (deps.seriesOnly && book.kind !== 'series') return false
-      if (!value) return true
-      return searchableBookTokens(book).some((token) => token.toLowerCase().includes(value))
-    })
-  }
-  
-  const filteredLibraryShelf = useMemo(() => applyFilter(sortedLibraryShelf), [deps.query, deps.seriesOnly, sortedLibraryShelf])
-  const filteredOfflineShelf = useMemo(() => applyFilter(sortedOfflineShelf), [deps.query, deps.seriesOnly, sortedOfflineShelf])
-  const filteredShelf = useMemo(() => applyFilter(sortedActiveShelf), [deps.query, deps.seriesOnly, sortedActiveShelf])
+  const filteredLibraryShelf = useMemo(
+    () => filterShelfBooks(sortedLibraryShelf, deps.query, deps.seriesOnly),
+    [deps.query, deps.seriesOnly, sortedLibraryShelf],
+  )
+  const filteredOfflineShelf = useMemo(
+    () => filterShelfBooks(sortedOfflineShelf, deps.query, deps.seriesOnly),
+    [deps.query, deps.seriesOnly, sortedOfflineShelf],
+  )
+  const filteredShelf = useMemo(
+    () => filterShelfBooks(sortedActiveShelf, deps.query, deps.seriesOnly),
+    [deps.query, deps.seriesOnly, sortedActiveShelf],
+  )
   const seriesBooks = useMemo(() => detailShelf.filter((book) => book.kind === 'series'), [detailShelf])
   const selectedSeriesIndex = useMemo(() => {
     if (deps.selectedBook?.kind !== 'series') return -1

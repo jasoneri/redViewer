@@ -3,6 +3,7 @@ type CustomIconName =
   | 'arrowsHorizontal'
   | 'arrowsVertical'
   | 'bookList'
+  | 'bottomToTop'
   | 'cacheAdd'
   | 'cacheDownload'
   | 'cacheClean'
@@ -25,7 +26,9 @@ type CustomIconName =
   | 'key'
   | 'mcp'
   | 'menuExit'
+  | 'nextLeft'
   | 'offline'
+  | 'refundBack'
   | 'releaseCheck'
   | 'repair'
   | 'reset'
@@ -48,6 +51,7 @@ export function CustomIcon({ name, ...props }: CustomIconProps) {
   if (name === 'arrowsHorizontal') return <ArrowsHorizontalIcon {...props} />
   if (name === 'arrowsVertical') return <ArrowsVerticalIcon {...props} />
   if (name === 'bookList') return <BookListIcon {...props} />
+  if (name === 'bottomToTop') return <BottomToTopIcon {...props} />
   if (name === 'cacheAdd') return <CacheAddIcon {...props} />
   if (name === 'cacheDownload') return <CacheDownloadIcon {...props} />
   if (name === 'cacheClean') return <CacheCleanIcon {...props} />
@@ -69,10 +73,12 @@ export function CustomIcon({ name, ...props }: CustomIconProps) {
   if (name === 'key') return <KeyIcon {...props} />
   if (name === 'mcp') return <McpIcon {...props} />
   if (name === 'menuExit') return <MenuExitIcon {...props} />
+  if (name === 'nextLeft') return <NextLeftIcon {...props} />
   if (name === 'offline') return <OfflineIcon {...props} />
   if (name === 'releaseCheck') return <ReleaseCheckIcon {...props} />
   if (name === 'repair') return <RepairIcon {...props} />
   if (name === 'reset') return <ResetIcon {...props} />
+  if (name === 'refundBack') return <RefundBackIcon {...props} />
   if (name === 'scrollToTop') return <ScrollToTopIcon {...props} />
   if (name === 'sourceRefresh') return <SourceRefreshIcon {...props} />
   if (name === 'toolbarTop') return <ToolbarTopIcon {...props} />
@@ -128,6 +134,15 @@ function BookListIcon({ className, size = 16 }: IconSvgProps) {
         d="M20 4H4a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h16a1 1 0 0 0 1-1V5a1 1 0 0 0-1-1M4 2a3 3 0 0 0-3 3v14a3 3 0 0 0 3 3h16a3 3 0 0 0 3-3V5a3 3 0 0 0-3-3zm2 5h2v2H6zm5 0a1 1 0 1 0 0 2h6a1 1 0 1 0 0-2zm-3 4H6v2h2zm2 1a1 1 0 0 1 1-1h6a1 1 0 1 1 0 2h-6a1 1 0 0 1-1-1m-2 3H6v2h2zm2 1a1 1 0 0 1 1-1h6a1 1 0 1 1 0 2h-6a1 1 0 0 1-1-1"
         clipRule="evenodd"
       />
+    </svg>
+  )
+}
+
+function BottomToTopIcon({ className, size = 16 }: IconSvgProps) {
+  return (
+    <svg className={className} xmlns="http://www.w3.org/2000/svg" width={size} height={size} viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+      <path d="M0 0h24v24H0z" fill="none" />
+      <path fill="none" stroke="currentColor" strokeWidth="2" d="m18 17l-6-6l-6 6M7 6h10" />
     </svg>
   )
 }
@@ -209,6 +224,17 @@ function MenuExitIcon({ className, size = 16 }: IconSvgProps) {
     <svg className={className} xmlns="http://www.w3.org/2000/svg" width={size} height={size} viewBox="0 0 512 512" aria-hidden="true" focusable="false">
       <path d="M0 0h512v512H0z" fill="none" />
       <path fill="currentColor" d="M469.3 469.3H42.7V42.7H256L298.7 0h-256C19.1 0 0 19.1 0 42.7v426.7C0 492.9 19.1 512 42.7 512h426.7c23.6 0 42.7-19.1 42.7-42.7V320l-42.7 42.7v106.6zm-384-42.6C149.1 255.7 234.7 256 362.7 256v85.3L512 192L362.7 42.7V128C85.3 128 85.1 341.1 85.3 426.7" />
+    </svg>
+  )
+}
+
+/* rv-web 阅读进度条的读向标识（frontend/src/icons/NextLeftIcon.vue）同源：
+   指向「下一页」所在侧，rtl（右开）原样、ltr（左开）由调用方镜像。 */
+function NextLeftIcon({ className, size = 16 }: IconSvgProps) {
+  return (
+    <svg className={className} xmlns="http://www.w3.org/2000/svg" width={size} height={size} viewBox="0 0 14 14" aria-hidden="true" focusable="false">
+      <path d="M0 0h14v14H0z" fill="none" />
+      <path fill="currentColor" fillRule="evenodd" clipRule="evenodd" d="M3.002 5.459c0-1.993 1.828-3.861 3.862-3.861a.75.75 0 0 0 0-1.5c-2.873 0-5.362 2.55-5.362 5.361a.75.75 0 1 0 1.5 0m4.313-2.34q.291-.033.587-.053V6.87a.376.376 0 0 1-.377.376c-.877-.002-2.113-.003-2.758.003a.6.6 0 0 0-.18.028q.031-.673.08-1.33c.107-1.436 1.217-2.668 2.648-2.828M4.558 8.474V8.46a.6.6 0 0 0 .22.038c.637-.006 1.866-.005 2.745-.003c.9.002 1.629-.726 1.629-1.626V3.066q.296.02.589.053c1.43.16 2.54 1.392 2.647 2.828c.061.824.11 1.668.11 2.527c0 .858-.049 1.702-.11 2.527c-.107 1.435-1.217 2.667-2.647 2.827c-.4.045-.804.074-1.213.074s-.814-.03-1.213-.074c-1.43-.16-2.54-1.392-2.647-2.827a34 34 0 0 1-.11-2.527" />
     </svg>
   )
 }
@@ -543,6 +569,26 @@ function RepairIcon({ className, size = 16 }: IconSvgProps) {
       <path
         fill="currentColor"
         d="M477.2 477.2c-46.4 46.4-121.631 46.4-168.032 0L34.8 202.832c-46.401-46.4-46.401-121.631 0-168.032c46.4-46.4 121.631-46.4 168.032 0l274.366 274.366c46.4 46.4 46.4 121.631 0 168.032M221.92 128.381l-93.54 93.54l158.913 158.912l93.54-93.54zM86.838 180.384c-5.569 5.569-5.569 14.597 0 20.166c5.568 5.569 14.597 5.569 20.166 0c5.568-5.569 5.568-14.597 0-20.166c-5.569-5.569-14.598-5.569-20.166 0m47.231-47.232c-5.568 5.569-5.568 14.597 0 20.166c5.57 5.569 14.598 5.569 20.167 0c5.568-5.569 5.568-14.597 0-20.166c-5.57-5.569-14.598-5.569-20.167 0m47.232-47.232c-5.568 5.569-5.568 14.598 0 20.166c5.569 5.57 14.598 5.57 20.166 0c5.569-5.568 5.569-14.597 0-20.166s-14.597-5.568-20.166 0m-57.25-8.587c-5.57 5.568-5.57 14.597 0 20.166c5.568 5.568 14.597 5.568 20.166 0c5.568-5.569 5.568-14.598 0-20.166c-5.57-5.569-14.598-5.569-20.166 0m-45.8 45.8c-5.57 5.569-5.57 14.598 0 20.166c5.568 5.569 14.596 5.569 20.165 0c5.569-5.568 5.569-14.597 0-20.166c-5.569-5.568-14.597-5.568-20.166 0M65.368 64.451c-5.569 5.569-5.569 14.598 0 20.166c5.568 5.57 14.597 5.57 20.166 0c5.568-5.568 5.568-14.597 0-20.166c-5.569-5.568-14.598-5.568-20.166 0m359.376 264.913c5.569-5.569 5.569-14.598 0-20.166c-5.569-5.569-14.598-5.569-20.166 0c-5.569 5.568-5.569 14.597 0 20.166c5.568 5.569 14.597 5.569 20.166 0m-47.232 47.232c5.569-5.57 5.569-14.598 0-20.166c-5.569-5.57-14.597-5.57-20.166 0c-5.569 5.568-5.569 14.597 0 20.166c5.569 5.568 14.597 5.568 20.166 0m-47.232 47.231c5.569-5.568 5.569-14.597 0-20.166c-5.569-5.568-14.597-5.568-20.166 0c-5.569 5.569-5.569 14.598 0 20.166c5.569 5.57 14.597 5.57 20.166 0m57.25 8.588c5.57-5.569 5.57-14.597 0-20.166c-5.568-5.569-14.596-5.569-20.165 0s-5.569 14.597 0 20.166s14.597 5.569 20.166 0m45.801-45.8c5.57-5.57 5.57-14.598 0-20.167c-5.568-5.568-14.597-5.568-20.166 0c-5.568 5.57-5.568 14.598 0 20.166c5.57 5.57 14.598 5.57 20.166 0m12.882 58.681c5.569-5.568 5.569-14.597 0-20.166c-5.569-5.568-14.598-5.568-20.166 0c-5.569 5.57-5.569 14.598 0 20.166c5.568 5.57 14.597 5.57 20.166 0m-12.675-198.803l43.66-43.66c46.401-46.4 46.401-121.631 0-168.032c-46.4-46.401-121.631-46.401-168.032 0l-43.66 43.66zM78.461 265.507l-43.66 43.66c-46.401 46.4-46.401 121.631 0 168.032c46.4 46.401 121.631 46.401 168.032 0l43.66-43.66z"
+      />
+    </svg>
+  )
+}
+
+// lets-icons:refund-back（Iconify 原始 path，lead 逐字提供）——R17 章节导航的「返回上级」。
+function RefundBackIcon({ className, size = 16 }: IconSvgProps) {
+  return (
+    <svg
+      className={className}
+      xmlns="http://www.w3.org/2000/svg"
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      aria-hidden="true"
+      focusable="false"
+    >
+      <path
+        fill="currentColor"
+        d="m4 8l-.707.707L2.586 8l.707-.707zm5 12a1 1 0 1 1 0-2zm-.707-6.293l-5-5l1.414-1.414l5 5zm-5-6.414l5-5l1.414 1.414l-5 5zM4 7h10.5v2H4zm10.5 13H9v-2h5.5zm6.5-6.5a6.5 6.5 0 0 1-6.5 6.5v-2a4.5 4.5 0 0 0 4.5-4.5zM14.5 7a6.5 6.5 0 0 1 6.5 6.5h-2A4.5 4.5 0 0 0 14.5 9z"
       />
     </svg>
   )

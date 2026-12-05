@@ -5,7 +5,6 @@
 import asyncio
 import fnmatch
 import os
-from urllib.parse import urlparse
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request, Response
 from starlette.middleware.cors import CORSMiddleware
@@ -45,6 +44,8 @@ async def lifespan(app: FastAPI):
         lib_mgr.observer.stop()
         lib_mgr.observer.join()
     close_cbz_cache()
+    from api.routes.cgs import cgs_service
+    await cgs_service.aclose()
 
 
 def create_app() -> FastAPI:
@@ -87,10 +88,60 @@ def register_cors(app: FastAPI) -> None:
 
 
 def check_whitelist(value: str, whitelist: list) -> bool:
-    normalized = value.strip().lower()
-    if value in ("localhost", "127.0.0.1"):
-        return True
+    """仅按配置的模式匹配。
+
+    用于**转发来的**客户端地址（由本地代理写入 X-Forwarded-For），以及任何
+    可被客户端伪造的取值：不能给回环地址开无条件后门。
+    """
+    normalized = (value or "").strip().lower()
     return any(fnmatch.fnmatch(normalized, (p or "").strip().lower()) for p in whitelist)
+
+
+# 直连对端是本机时才可能是"本机用户"；IPv4-mapped 回环也算。
+_LOOPBACK_PEERS = {"127.0.0.1", "::1", "localhost", "::ffff:127.0.0.1"}
+
+
+def check_peer_whitelist(value: str, whitelist: list) -> bool:
+    """直连对端地址：回环无条件放行（本机访问），其余按模式匹配。"""
+    normalized = (value or "").strip().lower()
+    if normalized in _LOOPBACK_PEERS:
+        return True
+    return check_whitelist(normalized, whitelist)
+
+
+def resolve_client_ip(peer_ip: str, headers) -> str:
+    """返回用于白名单判断的客户端 IP。
+
+    仅当直连对端是回环地址时才采信转发头；否则转发头可被任意客户端伪造，
+    ``X-Forwarded-For: 127.0.0.1`` 会直接绕过白名单。
+
+    注意：这只在**本地反向代理会覆写** X-Forwarded-For 时才是安全的。桌面端
+    ``deploy/tauri/src-tauri/src/webserver.rs`` 必须用真实对端地址覆盖该头
+    （而不是透传客户端自带的值），否则所有经 0.0.0.0:8080 进来的 LAN 客户端
+    都会以 127.0.0.1 的身份出现。
+    """
+    peer_ip = (peer_ip or "").strip().lower()
+    if peer_ip in _LOOPBACK_PEERS:
+        xff = headers.get("x-forwarded-for", "")
+        cf_ip = headers.get("cf-connecting-ip", "")
+        return (xff.split(",")[0].strip() or cf_ip or peer_ip).strip().lower()
+    return peer_ip
+
+
+def is_client_allowed(peer_ip: str, headers, whitelist: list) -> bool:
+    """白名单决策：直连用对端地址，经本地代理转发则用代理写入的真实地址。"""
+    peer_ip = (peer_ip or "").strip().lower()
+    client_ip = resolve_client_ip(peer_ip, headers)
+    forwarded = "x-forwarded-for" in headers or "cf-connecting-ip" in headers
+    if peer_ip not in _LOOPBACK_PEERS:
+        # 非本地反代直连：转发头可伪造，始终按真实对端判断。
+        return check_peer_whitelist(peer_ip, whitelist)
+    if forwarded:
+        # 有转发头就不再因 peer 是回环而自动放行；但真实本机 XFF 仍保持兼容。
+        if client_ip in _LOOPBACK_PEERS:
+            return "x-forwarded-for" in headers
+        return check_whitelist(client_ip, whitelist)
+    return check_peer_whitelist(peer_ip, whitelist)
 
 
 def register_hook(app: FastAPI) -> None:
@@ -98,13 +149,9 @@ def register_hook(app: FastAPI) -> None:
     async def logger_request(request: Request, call_next) -> Response:
         whitelist = backend.config.whitelist
         if whitelist:
-            origin_header = request.headers.get("origin", "") or ""
-            parsed = urlparse(origin_header) if origin_header else None
-            origin_host = parsed.hostname if parsed and parsed.hostname else ""
-            cf_ip = request.headers.get("cf-connecting-ip", "")
-            xff = request.headers.get("x-forwarded-for", "")
-            client_ip = cf_ip or xff.split(",")[0].strip() or (request.client.host if request.client else "")
-            if not (check_whitelist(origin_host, whitelist) or check_whitelist(client_ip, whitelist)):
+            peer_ip = (request.client.host if request.client else "") or ""
+            # 注意：Origin 头是客户端可任意伪造的，不能作为放行依据。
+            if not is_client_allowed(peer_ip, request.headers, whitelist):
                 return Response(status_code=403, content="Access denied")
         response = await call_next(request)
         if staticFiles and request.url.path.startswith("/comic/conf") and request.method == "POST" and response.status_code in (200, 204):

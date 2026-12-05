@@ -1,3 +1,6 @@
+import { clearAssetNamespace } from './binaryAssetStore'
+import { clearSkinAssetStore } from './skinAssetStore'
+
 const CLEARABLE_KEYS = [
   'rv_mobile_backend_url',
   'rv_mobile_backend_url_history',
@@ -14,7 +17,6 @@ const CLEARABLE_KEYS = [
   'redviewer:cgs-mcp-preference-tags',
   'redviewer:cgs-proxy-history',
   'rv_mobile_author_github_avatar',
-  'rv_mobile_skin_assets',
   'rv_mobile_selected_skin',
 ] as const
 
@@ -37,14 +39,21 @@ export function restoreCustomSettingsStorage(): void {
   window.dispatchEvent(new Event(CUSTOM_SETTINGS_RESTORED_EVENT))
 }
 
-export function clearSkinAssetsCache(): void {
-  if (typeof window === 'undefined' || !window.localStorage) return
-
-  try {
-    localStorage.removeItem('rv_mobile_skin_assets')
-  } catch (error) {
-    console.warn('Failed to clear skin assets cache:', error)
-  }
+/**
+ * Drop every cached binary asset (skin images and the author avatar).
+ *
+ * Binary resources live in IndexedDB (see `binaryAssetStore`), not in the `localStorage`
+ * bundle this used to clear, so "还原设置" has to await the IndexedDB delete or the images
+ * survive the reset. Imported from the store rather than `appMeta` to keep this module free
+ * of the skin manifest / network layer.
+ *
+ * Returns `false` when either delete did not commit, so the caller can report a real failure
+ * instead of reloading as though the reset had succeeded.
+ */
+export async function clearSkinAssetsCache(): Promise<boolean> {
+  const skinCleared = await clearSkinAssetStore()
+  const avatarCleared = await clearAssetNamespace('avatar')
+  return skinCleared && avatarCleared
 }
 
 export function getSelectedSkinId(): string {

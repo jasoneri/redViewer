@@ -6,7 +6,7 @@
   "build": {
     "beforeDevCommand": "",
     "beforeBuildCommand": "npm run build",
-    "devUrl": "http://192.168.230.1:5150",
+    "devUrl": "http://localhost:5150",
     "frontendDist": "../dist"
   },
   "app": {
@@ -20,7 +20,11 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self' data: blob:; connect-src 'self' http: https: ipc: http://ipc.localhost; img-src 'self' data: blob: http: https:; style-src 'self' 'unsafe-inline'; script-src 'self'"
+      "csp": "default-src 'self' data: blob:; connect-src 'self' http: https: ipc: http://ipc.localhost; img-src 'self' data: blob: http: https: asset: http://asset.localhost; style-src 'self' 'unsafe-inline'; script-src 'self'",
+      "assetProtocol": {
+        "enable": true,
+        "scope": ["$APPDATA/webdav/**"]
+      }
     }
   },
   "bundle": {

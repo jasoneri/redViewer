@@ -1,88 +1,45 @@
-.app-container {
-    display: flex;
-    width: 100%;
-    justify-content: center;
-    .container {
-        display: flex;
-        flex-wrap: wrap;
-        position: relative;
-        .handler {
-          display: flex;
-          justify-content: center;
-        }
-    }
+@use './breakpoints' as bp;
+.app-container{display:flex;width:100%;justify-content:center;
+  .container{display:flex;flex-wrap:wrap;position:relative;
+    .handler{display:flex;justify-content:center;}
+  }
 }
-
-.background-gif {
-    position: fixed;
-    right: 1px;
-    bottom: 1px;
-    width: 55vw;
-    height: 45vh;
-    z-index: 0;
-    pointer-events: none;
-    opacity: 0.6;
-    border-radius: 12px;
+.background-gif{position:fixed;right:1px;bottom:1px;width:55vw;height:45vh;z-index:0;pointer-events:none;opacity:0.6;border-radius:12px;}
+.grid-container{padding:3px;position:relative;
+  .content-row{position:relative;z-index:1;}
 }
-
-.grid-container {
-    padding: 3px;
-    position: relative;
-    
-    .content-row {
-        position: relative;
-        z-index: 1;
-    }
+.list-container{position:relative;
+  .content-table{position:relative;z-index:1;}
 }
-
-.list-container {
-    position: relative;
-    
-    .content-table {
-        position: relative;
-        z-index: 1;
-    }
+.book-card{margin-bottom:20px;transition:all 0.3s;position:relative;
+  &:hover{transform:translateY(-5px);box-shadow:0 2px 12px 0 rgba(0,0,0,.1);}
 }
-
-.book-card {
-margin-bottom: 20px;
-transition: all 0.3s;
-
-&:hover {
-    transform: translateY(-5px);
-    box-shadow: 0 2px 12px 0 rgba(0,0,0,.1);
+.book-image{width:100%;aspect-ratio:2 / 3;height:auto;overflow:hidden;
+  .el-image__inner,img{width:100%;height:100%;object-fit:cover;}
 }
+.book-info{padding:3px;display:flex;flex-direction:column;align-items:center;}
+.book-cover{position:relative;line-height:0;
+  .el-image{display:block;}
 }
-
-.book-image {
-width: 100%;
-height: 190px;  // 默认高度（手机端）
-
-@media screen and (min-width: 768px) {  // 电脑端
-    height: 210px;
+.cover-handle{position:absolute;left:0;bottom:0;z-index:3;display:flex;flex-direction:column;overflow:hidden;border-radius:0 8px 0 0;}
+.handle-btn.cover-btn-filter{position:static;width:28px;height:28px;min-width:0;margin:0;padding:0;border:none;border-bottom:1px solid rgba(0,0,0,0.18);border-radius:0;opacity:0.75;font-size:14px;
+  &:hover{opacity:1;}
+  @include bp.above(sm){width:36px;height:36px;font-size:18px;}
 }
+.fluent-badge-pill{position:absolute;right:4px;bottom:4px;z-index:2;display:inline-flex;align-items:center;max-width:68%;padding:1px 8px;min-height:18px;border-radius:999px;font-size:11px;line-height:16px;color:var(--el-text-color-secondary);background:var(--el-mask-color,#ffffff61);backdrop-filter:blur(8px);box-shadow:inset 0 0 0 1px var(--el-border-color-lighter,#ebeef5);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;box-sizing:border-box;pointer-events:none;}
+html.dark .fluent-badge-pill{color:var(--el-text-color-regular);background:rgba(0,0,0,0.45);box-shadow:inset 0 0 0 1px var(--el-border-color-dark,#333);}
+@include bp.above(sm){
+  .fluent-badge-pill{padding:1px 10px;min-height:20px;font-size:12px;line-height:18px;}
 }
-
-.book-info {
-padding: 3px;
-display: flex;
-flex-direction: column;
-align-items: center;
+.book-title{font-size:14px;text-decoration:none;margin-bottom:10px;text-align:center;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;width:100%;}
+@include bp.below(sm){
+  .book-title{font-size:12px;margin-bottom:6px;}
 }
-
-.book-title {
-font-size: 14px;
-text-decoration: none;
-margin-bottom: 10px;
-text-align: center;
-overflow: hidden;
-text-overflow: ellipsis;
-white-space: nowrap;
-width: 100%;
-}
-
-.book-actions {
-width: 100%;
-display: flex;
-justify-content: center;
+.book-actions{width:100%;display:flex;justify-content:center;}
+@mixin bottom-floating-header{
+  @include bp.below(sm){--rv-list-bar-bottom:5vh;--rv-list-bar-height:max(40px,5vh);--rv-fab-bottom:calc(var(--rv-list-bar-bottom) + var(--rv-list-bar-height) + 12px);--rv-fab-bottom-next:calc(var(--rv-fab-bottom) + 52px);
+    .el-header{position:fixed;left:0;right:0;bottom:var(--rv-list-bar-bottom);z-index:6;}
+    :deep(.el-backtop){bottom:var(--rv-fab-bottom-next) !important;}
+    .el-main{padding-bottom:calc(var(--rv-list-bar-bottom) + var(--rv-list-bar-height) + 20px);}
+  }
 }
