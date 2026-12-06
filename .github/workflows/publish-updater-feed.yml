@@ -118,17 +118,18 @@ jobs:
           import json
           data = json.load(open("update-remote.json", encoding="utf-8"))
           for plat, entry in sorted((data.get("platforms") or {}).items()):
-              print(f"PLATFORM {plat} {entry[\"url\"]}")
+              u = entry.get("url", "")
+              print(f"PLATFORM {plat} {u}")
           android = (data.get("android") or {}).get("url", "")
           if android:
               print(f"ANDROID {android}")
           ' | while read -r kind label_or_url maybe_url; do
             if [ "$kind" = "PLATFORM" ]; then
               echo "Checking $label_or_url -> $maybe_url"
-              curl -fsSI "$maybe_url" >/dev/null
+              curl -fsSIL "$maybe_url" >/dev/null
             elif [ "$kind" = "ANDROID" ]; then
               echo "Checking android.url $label_or_url"
-              curl -fsSI "$label_or_url" >/dev/null
+              curl -fsSIL "$label_or_url" >/dev/null
             fi
           done
           echo "Feed OK"
